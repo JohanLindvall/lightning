@@ -4,13 +4,12 @@ package unstable
 
 import "golang.org/x/sys/cpu"
 
-// fastSkipAvail reports whether maskBlock has a SIMD implementation here. The scalar one
-// is slower than the indexStructural skip.
-var fastSkipAvail = useAVX2
+// fastSkipAvail is always true: SSE2 is in the amd64 baseline.
+const fastSkipAvail = true
 
 // maskBlock returns the bitmaps of '"', '\\' and the container's own open and close
-// brackets ('[' and ']' when isArray, else '{' and '}') in b[:64]. It requires AVX2. Only
-// the Go block loop uses it, when skipBlocks is unavailable.
+// brackets ('[' and ']' when isArray, else '{' and '}') in b[:64]. Only the Go block loop
+// uses it, on hosts that cannot run skipBlocks.
 //
 //go:noescape
 func maskBlock(b []byte, isArray bool) (quote, bslash, open, close uint64)

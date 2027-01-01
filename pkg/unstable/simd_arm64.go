@@ -59,6 +59,10 @@ func indexCloseOrEscapeAt(b []byte, i int) int {
 	return indexQuoteOrBackslashArm64(b, i)
 }
 
+// escapeScanMin is the input length from which indexEscape pays for its call against
+// walking words with SWAR, escape-dense input included.
+const escapeScanMin = 48
+
 // indexEscape returns the index of the first byte that JSON string encoding must escape
 // (a control byte < 0x20, '"' or '\\'), or len(b) if none. It must stay inlinable; see
 // indexCloseOrEscape.

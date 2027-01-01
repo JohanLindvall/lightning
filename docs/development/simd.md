@@ -19,7 +19,7 @@ error comes from scalar code.
 | decimal arrays (`useFloatRun` = `useFloatRunLong`) | `parseFloatRunAVX2`; VBMI body under `useFloatRunVBMI` | `parseFloatRunNEON` |
 | rings (`DecodeFloat64Points`) | `parseFloatPointsAVX2` / `parseFloatPointsVBMI` | `parseFloatPointsNEON` |
 | `Valid` walks (`useValidRun` = `useValidPoints`) | `validNumberRun`, `validPointsRun` (512 bodies under `useValid512`) | `validNumberRunNEON`, `validPointsRunNEON` |
-| presize | `countKernel` (AVX2 step under `useCountAVX2`, also needs POPCNT) | `countKernel` |
+| presize | `countKernel` (AVX2 step under `useCountAVX2`, also needs POPCNT; otherwise SSE2) | `countKernel` |
 
 Other arches turn every kernel off (`count_other.go` keeps `bytes.IndexByte` +
 `bytes.Count`). `useFloatRunVBMI` needs AVX512F/BW/VL/VBMI; `useValid512` needs
@@ -103,6 +103,8 @@ one flag switches every walk.
     (`useStructural512`: one `VPERMB` through `structPerm` and one `VPCMPEQB` per 64
     bytes, aligned loads with a masked tail, only Z16–Z31 so no `VZEROUPPER`). It is
     costed in ops per byte (Zen 4 is dispatch-bound here).
+    Hosts without AVX2 run `indexStructuralSSE2`. The AVX2 body stays separate from
+    `SCANNER`, whose 32-byte step is half as fast on long number runs.
   - arm64 NEON: simdjson's shuffle trick for `indexStructural` (`TBL` on the low and
     high nibble, two bits so cross combinations stay non-structural); splats built
     with `VMOVI`; the first 16-byte block peeled, since most strings end there.
@@ -121,6 +123,18 @@ one flag switches every walk.
   `VZEROUPPER`; only a string with 32 clean bytes switches to an AVX2 tail. Don't make
   it pure AVX2. Change its short path only with a measured win on cloudflare-compact,
   the corpus's most layout-sensitive case.
+  - It shares its body (the `SCANNER` macro) with the two escape scanners, which differ
+    only in their classifiers. Every tail is one vector block. After a full block it is
+    the input's last 16 or 32 bytes, overlapping only bytes already found clean. An
+    input under 16 bytes loads a whole block that may reach outside the slice but never
+    outside its page, as the Go runtime's `IndexByte` does, and a sentinel bit stops the
+    search at the length. `TestIndexShortInputs` covers both.
+  - Classifiers: the AVX2 forms look `"` and `\` up with one `VPSHUFB`
+    (`table[c&15] == c`); the SSE2 escape forms test `c^2 <= 0x20`, which covers the
+    control bytes and `"` at once. Each is slower at the other width: `PSHUFB` is not
+    SSE2, and the flip costs the AVX2 loop extra constant loads.
+  - A 64-byte AVX2 step gains only on strings of several hundred bytes and not
+    measurably on the corpus.
 - **`indexCloseOrEscape` must inline** (cost 62) — it is the hottest call in object
   decoding. Its wrapper is one unconditional asm call: SSE2
   is the amd64 baseline (AVX2 is switched inside the asm), and arm64 reads `useSVE2`
@@ -172,6 +186,8 @@ one flag switches every walk.
     line (`skipContainerBlocks`), so nothing stays live across the asm call.
     `fastSkipAvail` is false on other arches, where a scalar `maskBlock` is slower
     than `indexStructural`.
+  - amd64 hosts below the `useSkipBlocks` gate run the Go block loop over an SSE2
+    `maskBlock`, so every amd64 host takes the block scan.
   - **Gotcha — `maskBlock`'s result offsets.** Go 8-aligns the result block after the
     `isArray bool` argument, so the first result sits at +32(FP). On amd64 the stores
     are inside the `CLASS(s, off)` macro, and asmdecl doesn't check FP references

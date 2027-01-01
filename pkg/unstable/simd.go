@@ -19,6 +19,10 @@ func IndexCloseOrEscape(b []byte) int { return indexCloseOrEscape(b) }
 // the end. Passing the offset is cheaper than reslicing b[i:] at the call site.
 func IndexCloseOrEscapeAt(b []byte, i int) int { return indexCloseOrEscapeAt(b, i) }
 
+// EscapeScanMin is the input length below which a caller that expects escapes should walk
+// words with SwarNeedsEscape instead of calling IndexEscape or IndexEscapeNonASCII.
+const EscapeScanMin = escapeScanMin
+
 // IndexEscape returns the index of the first byte that JSON string encoding must escape,
 // a control byte < 0x20, '"' or '\\', or len(b) if there is none.
 func IndexEscape(b []byte) int { return indexEscape(b) }

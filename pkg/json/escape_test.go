@@ -79,15 +79,15 @@ func TestEscapeStringIntoReference(t *testing.T) {
 		[]byte("héllo \"wörld\"\n"),
 		[]byte("日本語のテキスト"),
 		[]byte("emoji \U0001F600 tail"),
-		[]byte("\xc3"),                        // truncated 2-byte sequence
-		[]byte("abc\xc3"),                     // truncated at end of input
-		[]byte("\x80tail"),                    // bare continuation byte first
-		[]byte("a\xed\xa0\x80b"),              // surrogate half (rejected per byte)
-		[]byte("a\xc0\xafb"),                  // overlong encoding
-		[]byte("a\xf5\x80\x80\x80b"),          // out of range
-		[]byte("\xc3\x28"),                    // bad continuation
-		[]byte("ok\xffbad\xfe"),               // 0xff/0xfe never appear in UTF-8
-		[]byte(strings.Repeat("x", 47) + "é"), // straddles minVectorRun
+		[]byte("\xc3"),               // truncated 2-byte sequence
+		[]byte("abc\xc3"),            // truncated at end of input
+		[]byte("\x80tail"),           // bare continuation byte first
+		[]byte("a\xed\xa0\x80b"),     // surrogate half (rejected per byte)
+		[]byte("a\xc0\xafb"),         // overlong encoding
+		[]byte("a\xf5\x80\x80\x80b"), // out of range
+		[]byte("\xc3\x28"),           // bad continuation
+		[]byte("ok\xffbad\xfe"),      // 0xff/0xfe never appear in UTF-8
+		[]byte(strings.Repeat("x", minVectorRun-1) + "é"),
 		[]byte(strings.Repeat("x", 48) + "é" + strings.Repeat("y", 48)),
 		[]byte(strings.Repeat("x", 63) + "\xc3\xa9"),                       // straddles a 64-byte grid
 		[]byte(strings.Repeat("x", 31) + "\xc3" + strings.Repeat("y", 32)), // invalid at block edge

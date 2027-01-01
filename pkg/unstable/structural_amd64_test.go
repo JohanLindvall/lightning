@@ -96,3 +96,36 @@ func TestIndexStructuralBodies(t *testing.T) {
 		}
 	}
 }
+
+// TestIndexStructuralSSE2 holds the SSE2 body to the scalar oracle at every length and start
+// it accepts, with every byte value and with a match at every position.
+func TestIndexStructuralSSE2(t *testing.T) {
+	check := func(b []byte, i int) {
+		t.Helper()
+		want := i + indexStructuralScalar(b[i:])
+		if got := indexStructuralSSE2(b, i); got != want {
+			t.Fatalf("len %d start %d: got %d, want %d (%q)", len(b), i, got, want, b)
+		}
+	}
+	for n := 16; n <= 80; n++ {
+		b := make([]byte, n)
+		for k := range b {
+			b[k] = '0' + byte(k%10)
+		}
+		for i := 16; i <= n; i++ {
+			check(b, i)
+			for pos := i; pos < n; pos++ {
+				c := b[pos]
+				b[pos] = "{}[]\""[pos%5]
+				check(b, i)
+				b[pos] = c
+			}
+		}
+		for v := 0; v < 256; v++ {
+			b[n-1] = byte(v)
+			if n > 16 {
+				check(b, 16)
+			}
+		}
+	}
+}

@@ -132,7 +132,7 @@ func EscapeStringInto(s []byte, out []byte) []byte {
 
 // minVectorRun is the remaining length below which the vector scanner does not amortize
 // its call, so words are walked with SWAR instead.
-const minVectorRun = 48
+const minVectorRun = unstable.EscapeScanMin
 
 // escapeValidInto is EscapeStringInto for s known to be valid UTF-8, so multibyte
 // sequences do not break its clean runs.
