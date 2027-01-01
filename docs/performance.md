@@ -69,6 +69,7 @@ needed to choose a faster body.
 
 | Architecture | Optional features | Used for |
 |---|---|---|
+| amd64 | SSE2 (baseline) | Short strings, and structural scanning, container skip and presizing where the features below are missing |
 | amd64 | AVX2 | Long string runs and structural scanning |
 | amd64 | AVX2 with PCLMULQDQ, BMI1, BMI2, and POPCNT | Whole-container skip |
 | amd64 | AVX-512BW with the skip kernel's other requirements | Wider container skip |

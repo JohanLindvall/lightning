@@ -1,6 +1,6 @@
 #include "textflag.h"
 
-// 32-byte splats of '"' and '\\'. They and ctrlMask are 32 bytes, so the linker aligns
+// 32-byte splats of '"' and '\\'. They are 32 bytes, so the linker aligns
 // them for use as legacy SSE memory operands.
 DATA quoteMask<>+0(SB)/8, $0x2222222222222222
 DATA quoteMask<>+8(SB)/8, $0x2222222222222222
@@ -14,12 +14,33 @@ DATA bslashMask<>+16(SB)/8, $0x5c5c5c5c5c5c5c5c
 DATA bslashMask<>+24(SB)/8, $0x5c5c5c5c5c5c5c5c
 GLOBL bslashMask<>(SB), RODATA|NOPTR, $32
 
-// Splat of 0x1f, the largest control byte: min(c, 0x1f) == c exactly when c <= 0x1f.
+// Splat of 0x1f: min(c, 0x1f) == c holds for exactly the control bytes.
 DATA ctrlMask<>+0(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+8(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+16(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+24(SB)/8, $0x1f1f1f1f1f1f1f1f
 GLOBL ctrlMask<>(SB), RODATA|NOPTR, $32
+
+// c^2 <= 0x20 holds for exactly the control bytes and '"', as 2 swaps '"' with ' '.
+DATA escFlip<>+0(SB)/8, $0x0202020202020202
+DATA escFlip<>+8(SB)/8, $0x0202020202020202
+DATA escFlip<>+16(SB)/8, $0x0202020202020202
+DATA escFlip<>+24(SB)/8, $0x0202020202020202
+GLOBL escFlip<>(SB), RODATA|NOPTR, $32
+
+DATA escBound<>+0(SB)/8, $0x2121212121212121
+DATA escBound<>+8(SB)/8, $0x2121212121212121
+DATA escBound<>+16(SB)/8, $0x2121212121212121
+DATA escBound<>+24(SB)/8, $0x2121212121212121
+GLOBL escBound<>(SB), RODATA|NOPTR, $32
+
+// table[c&15] == c holds for exactly '"' and '\\'. PSHUFB reads a c >= 0x80 as 0, and
+// entry 0 is nonzero so that a NUL does not match.
+DATA quoteTable<>+0(SB)/8, $0x0000000000220001
+DATA quoteTable<>+8(SB)/8, $0x0000005c00000000
+DATA quoteTable<>+16(SB)/8, $0x0000000000220001
+DATA quoteTable<>+24(SB)/8, $0x0000005c00000000
+GLOBL quoteTable<>(SB), RODATA|NOPTR, $32
 
 // Splats for the AVX2 body of indexStructuralAVX2. A byte is structural iff (c|0x20) ==
 // '{' ('{' or '['), (c|0x20) == '}' ('}' or ']'), or c == '"'. The quote is compared
@@ -57,121 +78,228 @@ DATA structPerm<>+48(SB)/8, $0x3637343532333031
 DATA structPerm<>+56(SB)/8, $0x3e3f7d3d7b3b3839
 GLOBL structPerm<>(SB), RODATA|NOPTR, $64
 
+// The string scanners share one body, SCANNER, and differ in the classifiers they pass it.
+// CLASS16(addr) and CLASS32(addr) set AX to the bitmap of the matching lanes at addr, and
+// ZF when there are none. The 16-byte forms take their splats from memory, which keeps the
+// path of a short string short; the 32-byte forms take quoteTable from Y0.
+
+#define QUOTE16(addr) \
+	MOVOU    addr, X2               \
+	MOVOU    X2, X3                 \
+	PCMPEQB  quoteMask<>(SB), X2    \
+	PCMPEQB  bslashMask<>(SB), X3   \
+	POR      X3, X2                 \
+	PMOVMSKB X2, AX                 \
+	TESTL    AX, AX
+
+#define QUOTE32(addr)                   \
+	VMOVDQU   addr, Y2              \
+	VPSHUFB   Y2, Y0, Y3            \
+	VPCMPEQB  Y2, Y3, Y3            \
+	VPMOVMSKB Y3, AX                \
+	TESTL     AX, AX
+
+// See escFlip.
+#define ESCAPE16(addr)                  \
+	MOVOU    addr, X2               \
+	MOVOU    X2, X3                 \
+	PCMPEQB  bslashMask<>(SB), X3   \
+	PXOR     escFlip<>(SB), X2      \
+	MOVOU    X2, X4                 \
+	PMINUB   stBit5<>(SB), X4       \
+	PCMPEQB  X2, X4                 \
+	POR      X4, X3                 \
+	PMOVMSKB X3, AX                 \
+	TESTL    AX, AX
+
+#define ESCAPE32(addr)                  \
+	VMOVDQU   addr, Y2              \
+	VPSHUFB   Y2, Y0, Y3            \
+	VPCMPEQB  Y2, Y3, Y3            \
+	VPMINUB   ctrlMask<>(SB), Y2, Y4 \
+	VPCMPEQB  Y2, Y4, Y4            \
+	VPOR      Y4, Y3, Y3            \
+	VPMOVMSKB Y3, AX                \
+	TESTL     AX, AX
+
+// As ESCAPE16 with a signed compare, which also takes the bytes >= 0x80.
+#define ESCAPENA16(addr)                \
+	MOVOU    addr, X2               \
+	MOVOU    X2, X3                 \
+	PCMPEQB  bslashMask<>(SB), X3   \
+	PXOR     escFlip<>(SB), X2      \
+	MOVOU    escBound<>(SB), X4     \
+	PCMPGTB  X2, X4                 \
+	POR      X4, X3                 \
+	PMOVMSKB X3, AX                 \
+	TESTL    AX, AX
+
+#define ESCAPENA32(addr)                \
+	VMOVDQU   addr, Y2              \
+	VPSHUFB   Y2, Y0, Y3            \
+	VPCMPEQB  Y2, Y3, Y3            \
+	VMOVDQU   stBit5<>(SB), Y4      \
+	VPCMPGTB  Y2, Y4, Y4            \
+	VPOR      Y4, Y3, Y3            \
+	VPMOVMSKB Y3, AX                \
+	TESTL     AX, AX
+
+// SCANNER returns in ret the index of the first match in b[DI:], or len(b). On entry SI is
+// b's base and CX = len(b)-DI.
+//
+// The first 32 bytes are SSE2 so that short strings, which dominate, never touch AVX2
+// state or pay VZEROUPPER. A scan of at least a block ends on the buffer's last block,
+// which overlaps only bytes already found clean. A shorter one loads a whole block anyway,
+// placed so that it stays within the page, and discards the lanes outside b.
+#define SCANNER(CLASS16, CLASS32, ret)  \
+	SUBQ    $16, CX                 \ // CX = bytes left - 16 from here on
+	JLT     short                   \
+sse_head:                               \
+	CLASS16((SI)(DI*1))             \
+	JNZ     found                   \
+	CMPQ    CX, $16                 \
+	JLT     sse_last                \
+	CLASS16(16(SI)(DI*1))           \
+	JNZ     found16                 \
+	ADDQ    $32, DI                 \
+	CMPB    ·useAVX2(SB), $0        \
+	JNE     avx                     \
+	SUBQ    $48, CX                 \
+	JLT     sse_rest                \
+	PCALIGN $32                     \
+sse_loop:                               \
+	CLASS16((SI)(DI*1))             \
+	JNZ     found                   \
+	CLASS16(16(SI)(DI*1))           \
+	JNZ     found16                 \
+	ADDQ    $32, DI                 \
+	SUBQ    $32, CX                 \
+	JGE     sse_loop                \
+sse_rest:                               \
+	ADDQ    $16, CX                 \
+	JGE     sse_head                \
+sse_last:                               \
+	ADDQ    CX, DI                  \
+	CLASS16((SI)(DI*1))             \
+	BTSL    $16, AX                 \ // without a match, len(b)
+found:                                  \
+	BSFL    AX, AX                  \
+	ADDQ    DI, AX                  \
+	MOVQ    AX, ret                 \
+	RET                             \
+found16:                                \
+	BSFL    AX, AX                  \
+	LEAQ    16(DI)(AX*1), AX        \
+	MOVQ    AX, ret                 \
+	RET                             \
+short:                                  \
+	ADDQ    $16, CX                 \
+	JLE     none                    \
+	ADDQ    DI, SI                  \
+	LEAQ    16(SI), AX              \
+	TESTW   $0xff0, AX              \
+	JEQ     page_end                \
+	CLASS16((SI))                   \
+	BTSL    CX, AX                  \ // without a match, len(b)
+	JMP     found                   \
+page_end:                               \
+	CLASS16(-16(SI)(CX*1))          \ // b's bytes are the top CX lanes
+	SHLL    CX, AX                  \
+	SHRL    $16, AX                 \
+	BTSL    CX, AX                  \
+	JMP     found                   \
+none:                                   \
+	MOVQ    b_len+8(FP), AX         \
+	MOVQ    AX, ret                 \
+	RET                             \
+avx:                                    \
+	VMOVDQU quoteTable<>(SB), Y0    \
+	SUBQ    $48, CX                 \ // bytes left - 32
+	JLT     avx_last                \
+	PCALIGN $32                     \
+avx_loop:                               \
+	CLASS32((SI)(DI*1))             \
+	JNZ     avx_found               \
+	ADDQ    $32, DI                 \
+	SUBQ    $32, CX                 \
+	JGE     avx_loop                \
+avx_last:                               \
+	ADDQ    CX, DI                  \
+	CLASS32((SI)(DI*1))             \
+avx_found:                              \
+	TZCNTL  AX, AX                  \ // 32 without a match, which makes len(b)
+	ADDQ    DI, AX                  \
+	MOVQ    AX, ret                 \
+	VZEROUPPER                      \
+	RET
+
 // func indexQuoteOrBackslashSSE2(b []byte, i int) int
 //
 // Returns the index in b of the first '"' or '\\' byte at or after i, or len(b).
-//
-// The first 32 bytes are SSE2 so that short strings, which dominate, never touch AVX2
-// state or pay VZEROUPPER. The splats are memory operands there, which shortens that
-// path.
 TEXT ·indexQuoteOrBackslashSSE2(SB), NOSPLIT, $0-40
 	MOVQ b_base+0(FP), SI
 	MOVQ b_len+8(FP), CX
-	MOVQ i+24(FP), DI            // scan offset; DI stays the absolute index
-	SUBQ DI, CX                  // CX = bytes left from i
-	JS   sse_notfound            // i past the end: no bytes, answer len(b)
+	MOVQ i+24(FP), DI
+	SUBQ DI, CX
+	SCANNER(QUOTE16, QUOTE32, ret+32(FP))
 
-sse_loop32:
-	CMPQ CX, $32
-	JL   sse_loop16
-	MOVOU (SI)(DI*1), X2         // first 16 bytes
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X2
-	PCMPEQB bslashMask<>(SB), X3
-	POR     X3, X2
-	PMOVMSKB X2, AX
+// func indexEscapeSSE2(b []byte) int
+//
+// Returns the index of the first byte JSON string encoding must escape ('"', '\\' or a
+// control byte < 0x20), or len(b) if none.
+TEXT ·indexEscapeSSE2(SB), NOSPLIT, $0-32
+	MOVQ b_base+0(FP), SI
+	MOVQ b_len+8(FP), CX
+	XORQ DI, DI
+	SCANNER(ESCAPE16, ESCAPE32, ret+24(FP))
+
+// func indexEscapeNonASCIISSE2(b []byte) int
+//
+// indexEscapeSSE2 that also stops at bytes >= 0x80.
+TEXT ·indexEscapeNonASCIISSE2(SB), NOSPLIT, $0-32
+	MOVQ b_base+0(FP), SI
+	MOVQ b_len+8(FP), CX
+	XORQ DI, DI
+	SCANNER(ESCAPENA16, ESCAPENA32, ret+24(FP))
+
+#define STRUCT16(addr)          \
+	MOVOU    addr, X2       \
+	MOVOU    X2, X3         \
+	PCMPEQB  quoteMask<>(SB), X3 \
+	POR      stBit5<>(SB), X2 \
+	MOVOU    X2, X4         \
+	PCMPEQB  stOpen<>(SB), X2 \
+	PCMPEQB  stClose<>(SB), X4 \
+	POR      X4, X2         \
+	POR      X3, X2         \
+	PMOVMSKB X2, AX         \
 	TESTL    AX, AX
-	JNZ      sse_found
-	MOVOU 16(SI)(DI*1), X4       // second 16 bytes (only if first had no match)
-	MOVOU X4, X5
-	PCMPEQB quoteMask<>(SB), X4
-	PCMPEQB bslashMask<>(SB), X5
-	POR     X5, X4
-	PMOVMSKB X4, AX
-	TESTL    AX, AX
-	JNZ      sse_found16
-	ADDQ     $32, DI
-	SUBQ     $32, CX
-	// 32 clean bytes: a long string, which amortizes AVX2's VZEROUPPER.
-	MOVBLZX ·useAVX2(SB), AX
-	TESTL   AX, AX
-	JNZ     qb_avx_setup
-	JMP     sse_loop32
 
-qb_avx_setup:
-	VMOVDQU quoteMask<>(SB), Y0
-	VMOVDQU bslashMask<>(SB), Y1
-
-qb_avx_loop:
-	CMPQ CX, $32
-	JL   qb_avx_done
-	VMOVDQU (SI)(DI*1), Y2
-	VPCMPEQB Y0, Y2, Y3
-	VPCMPEQB Y1, Y2, Y4
-	VPOR      Y4, Y3, Y3
-	VPMOVMSKB Y3, AX
-	TESTL     AX, AX
-	JNZ       qb_avx_found
-	ADDQ      $32, DI
-	SUBQ      $32, CX
-	JMP       qb_avx_loop
-
-qb_avx_found:
+// func indexStructuralSSE2(b []byte, i int) int
+//
+// indexStructuralAVX2 for hosts without AVX2. The 16 bytes before i must hold no match,
+// since the last block may overlap them.
+TEXT ·indexStructuralSSE2(SB), NOSPLIT, $0-40
+	MOVQ b_base+0(FP), SI
+	MOVQ b_len+8(FP), CX
+	MOVQ i+24(FP), DI
+	SUBQ $16, CX                 // the last block's index
+	CMPQ DI, CX
+	JGT  st_sse_last
+st_sse_loop:
+	STRUCT16((SI)(DI*1))
+	JNZ  st_sse_found
+	ADDQ $16, DI
+	CMPQ DI, CX
+	JLE  st_sse_loop
+st_sse_last:
+	MOVQ CX, DI
+	STRUCT16((SI)(DI*1))
+	BTSL $16, AX                 // without a match, len(b)
+st_sse_found:
 	BSFL AX, AX
 	ADDQ DI, AX
 	MOVQ AX, ret+32(FP)
-	VZEROUPPER
-	RET
-
-qb_avx_done:
-	VZEROUPPER
-	// < 32 bytes remain.
-
-sse_loop16:
-	CMPQ CX, $16
-	JL   sse_tail
-	MOVOU (SI)(DI*1), X2
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X2
-	PCMPEQB bslashMask<>(SB), X3
-	POR     X3, X2
-	PMOVMSKB X2, AX
-	TESTL    AX, AX
-	JNZ      sse_found
-	ADDQ     $16, DI
-	SUBQ     $16, CX
-	JMP      sse_loop16
-
-sse_found16:
-	ADDQ $16, DI                 // match was in the second 16-byte half
-
-sse_found:
-	BSFL AX, AX
-	ADDQ DI, AX
-	MOVQ AX, ret+32(FP)
-	RET
-
-sse_tail:
-	TESTQ CX, CX
-	JZ    sse_notfound
-
-sse_tailloop:
-	MOVBLZX (SI)(DI*1), AX
-	CMPL    AX, $0x22
-	JE      sse_tfound
-	CMPL    AX, $0x5c
-	JE      sse_tfound
-	INCQ    DI
-	DECQ    CX
-	JNZ     sse_tailloop
-
-sse_notfound:
-	MOVQ b_len+8(FP), AX
-	MOVQ AX, ret+32(FP)
-	RET
-
-sse_tfound:
-	MOVQ DI, ret+32(FP)
 	RET
 
 // func indexStructuralAVX2(b []byte, i int) int
@@ -387,277 +515,3 @@ st_vbmi_found2:
 	KMOVQ     K2, AX
 	ADDQ      $64, SI
 	JMP       st_vbmi_foundAX
-
-// func indexEscapeSSE2(b []byte) int
-//
-// Returns the index of the first byte JSON string encoding must escape ('"', '\\' or a
-// control byte < 0x20), or len(b) if none. The structure is indexQuoteOrBackslashSSE2's.
-// The AVX2 loop holds the splats in Y0 ('"'), Y1 ('\\') and Y6 (0x1f); X7/Y4 are
-// per-block scratch.
-TEXT ·indexEscapeSSE2(SB), NOSPLIT, $0-32
-	MOVQ b_base+0(FP), SI
-	MOVQ b_len+8(FP), CX
-	XORQ DI, DI
-	CMPQ CX, $16
-	JL   esc_tail
-
-esc_loop32:
-	CMPQ CX, $32
-	JL   esc_loop16
-	MOVOU (SI)(DI*1), X2         // first 16 bytes
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X3              // == '"'
-	MOVOU X2, X7
-	PCMPEQB bslashMask<>(SB), X7             // == '\\'
-	POR     X7, X3
-	MOVOU X2, X7
-	PMINUB ctrlMask<>(SB), X7              // min(v, 0x1f)
-	PCMPEQB X2, X7            // == v  -> control byte
-	POR     X7, X3
-	PMOVMSKB X3, AX
-	TESTL    AX, AX
-	JNZ      esc_found
-	MOVOU 16(SI)(DI*1), X4      // second 16 bytes
-	MOVOU X4, X5
-	PCMPEQB quoteMask<>(SB), X5
-	MOVOU X4, X7
-	PCMPEQB bslashMask<>(SB), X7
-	POR     X7, X5
-	MOVOU X4, X7
-	PMINUB ctrlMask<>(SB), X7
-	PCMPEQB X4, X7
-	POR     X7, X5
-	PMOVMSKB X5, AX
-	TESTL    AX, AX
-	JNZ      esc_found16
-	ADDQ     $32, DI
-	SUBQ     $32, CX
-	MOVBLZX ·useAVX2(SB), AX
-	TESTL   AX, AX
-	JNZ     esc_avx_setup
-	JMP     esc_loop32
-
-esc_avx_setup:
-	VMOVDQU quoteMask<>(SB), Y0
-	VMOVDQU bslashMask<>(SB), Y1
-	VMOVDQU ctrlMask<>(SB), Y6
-
-esc_avx_loop:
-	CMPQ CX, $32
-	JL   esc_avx_done
-	VMOVDQU (SI)(DI*1), Y2
-	VPCMPEQB Y0, Y2, Y3
-	VPCMPEQB Y1, Y2, Y4
-	VPOR      Y4, Y3, Y3
-	VPMINUB   Y6, Y2, Y4        // min(v, 0x1f)
-	VPCMPEQB  Y2, Y4, Y4        // == v  -> control byte
-	VPOR      Y4, Y3, Y3
-	VPMOVMSKB Y3, AX
-	TESTL     AX, AX
-	JNZ       esc_avx_found
-	ADDQ      $32, DI
-	SUBQ      $32, CX
-	JMP       esc_avx_loop
-
-esc_avx_found:
-	BSFL AX, AX
-	ADDQ DI, AX
-	MOVQ AX, ret+24(FP)
-	VZEROUPPER
-	RET
-
-esc_avx_done:
-	VZEROUPPER
-
-esc_loop16:
-	CMPQ CX, $16
-	JL   esc_tail
-	MOVOU (SI)(DI*1), X2
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X3
-	MOVOU X2, X7
-	PCMPEQB bslashMask<>(SB), X7
-	POR     X7, X3
-	MOVOU X2, X7
-	PMINUB ctrlMask<>(SB), X7
-	PCMPEQB X2, X7
-	POR     X7, X3
-	PMOVMSKB X3, AX
-	TESTL    AX, AX
-	JNZ      esc_found
-	ADDQ     $16, DI
-	SUBQ     $16, CX
-	JMP      esc_loop16
-
-esc_found16:
-	ADDQ $16, DI                 // match was in the second 16-byte half
-
-esc_found:
-	BSFL AX, AX
-	ADDQ DI, AX
-	MOVQ AX, ret+24(FP)
-	RET
-
-esc_tail:
-	TESTQ CX, CX
-	JZ    esc_notfound
-
-esc_tailloop:
-	MOVBLZX (SI)(DI*1), AX
-	CMPL    AX, $0x20
-	JL      esc_tfound                 // control byte < 0x20
-	CMPL    AX, $0x22
-	JE      esc_tfound
-	CMPL    AX, $0x5c
-	JE      esc_tfound
-	INCQ    DI
-	DECQ    CX
-	JNZ     esc_tailloop
-
-esc_notfound:
-	MOVQ b_len+8(FP), AX
-	MOVQ AX, ret+24(FP)
-	RET
-
-esc_tfound:
-	MOVQ DI, ret+24(FP)
-	RET
-
-// func indexEscapeNonASCIISSE2(b []byte) int
-//
-// indexEscapeSSE2 that also stops at bytes >= 0x80. PMOVMSKB reads only each lane's sign
-// bit, so ORing the raw chunk into the match vector adds exactly the non-ASCII lanes.
-TEXT ·indexEscapeNonASCIISSE2(SB), NOSPLIT, $0-32
-	MOVQ b_base+0(FP), SI
-	MOVQ b_len+8(FP), CX
-	XORQ DI, DI
-	CMPQ CX, $16
-	JL   escu_tail
-
-escu_loop32:
-	CMPQ CX, $32
-	JL   escu_loop16
-	MOVOU (SI)(DI*1), X2         // first 16 bytes
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X3              // == '"'
-	MOVOU X2, X7
-	PCMPEQB bslashMask<>(SB), X7             // == '\\'
-	POR     X7, X3
-	MOVOU X2, X7
-	PMINUB ctrlMask<>(SB), X7              // min(v, 0x1f)
-	PCMPEQB X2, X7            // == v  -> control byte
-	POR     X7, X3
-	POR     X2, X3             // raw sign bits -> non-ASCII lanes
-	PMOVMSKB X3, AX
-	TESTL    AX, AX
-	JNZ      escu_found
-	MOVOU 16(SI)(DI*1), X4      // second 16 bytes
-	MOVOU X4, X5
-	PCMPEQB quoteMask<>(SB), X5
-	MOVOU X4, X7
-	PCMPEQB bslashMask<>(SB), X7
-	POR     X7, X5
-	MOVOU X4, X7
-	PMINUB ctrlMask<>(SB), X7
-	PCMPEQB X4, X7
-	POR     X7, X5
-	POR     X4, X5             // raw sign bits -> non-ASCII lanes
-	PMOVMSKB X5, AX
-	TESTL    AX, AX
-	JNZ      escu_found16
-	ADDQ     $32, DI
-	SUBQ     $32, CX
-	MOVBLZX ·useAVX2(SB), AX
-	TESTL   AX, AX
-	JNZ     escu_avx_setup
-	JMP     escu_loop32
-
-escu_avx_setup:
-	VMOVDQU quoteMask<>(SB), Y0
-	VMOVDQU bslashMask<>(SB), Y1
-	VMOVDQU ctrlMask<>(SB), Y6
-
-escu_avx_loop:
-	CMPQ CX, $32
-	JL   escu_avx_done
-	VMOVDQU (SI)(DI*1), Y2
-	VPCMPEQB Y0, Y2, Y3
-	VPCMPEQB Y1, Y2, Y4
-	VPOR      Y4, Y3, Y3
-	VPMINUB   Y6, Y2, Y4        // min(v, 0x1f)
-	VPCMPEQB  Y2, Y4, Y4        // == v  -> control byte
-	VPOR      Y4, Y3, Y3
-	VPOR      Y2, Y3, Y3        // raw sign bits -> non-ASCII lanes
-	VPMOVMSKB Y3, AX
-	TESTL     AX, AX
-	JNZ       escu_avx_found
-	ADDQ      $32, DI
-	SUBQ      $32, CX
-	JMP       escu_avx_loop
-
-escu_avx_found:
-	BSFL AX, AX
-	ADDQ DI, AX
-	MOVQ AX, ret+24(FP)
-	VZEROUPPER
-	RET
-
-escu_avx_done:
-	VZEROUPPER
-
-escu_loop16:
-	CMPQ CX, $16
-	JL   escu_tail
-	MOVOU (SI)(DI*1), X2
-	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X3
-	MOVOU X2, X7
-	PCMPEQB bslashMask<>(SB), X7
-	POR     X7, X3
-	MOVOU X2, X7
-	PMINUB ctrlMask<>(SB), X7
-	PCMPEQB X2, X7
-	POR     X7, X3
-	POR     X2, X3             // raw sign bits -> non-ASCII lanes
-	PMOVMSKB X3, AX
-	TESTL    AX, AX
-	JNZ      escu_found
-	ADDQ     $16, DI
-	SUBQ     $16, CX
-	JMP      escu_loop16
-
-escu_found16:
-	ADDQ $16, DI                 // match was in the second 16-byte half
-
-escu_found:
-	BSFL AX, AX
-	ADDQ DI, AX
-	MOVQ AX, ret+24(FP)
-	RET
-
-escu_tail:
-	TESTQ CX, CX
-	JZ    escu_notfound
-
-escu_tailloop:
-	// Sign-extended, 0x80..0xFF are negative, so one signed compare against 0x20 covers
-	// control and non-ASCII bytes.
-	MOVBLSX (SI)(DI*1), AX
-	CMPL    AX, $0x20
-	JL      escu_tfound                // control byte or non-ASCII byte
-	CMPL    AX, $0x22
-	JE      escu_tfound
-	CMPL    AX, $0x5c
-	JE      escu_tfound
-	INCQ    DI
-	DECQ    CX
-	JNZ     escu_tailloop
-
-escu_notfound:
-	MOVQ b_len+8(FP), AX
-	MOVQ AX, ret+24(FP)
-	RET
-
-escu_tfound:
-	MOVQ DI, ret+24(FP)
-	RET

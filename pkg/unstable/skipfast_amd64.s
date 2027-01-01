@@ -141,43 +141,49 @@ nextBlock:                      \
 //
 // Returns the bitmaps of '"', '\\' and the container's open and close brackets ('[' and
 // ']' when isArray, else '{' and '}') in b[:64]; bit j is b[j]. The caller guarantees 64
-// readable bytes.
+// readable bytes. It is SSE2, as only hosts that cannot run skipBlocks call it.
 //
-// CLASS compares both 32-byte halves against splat s and stores the 64-bit mask at frame
+// CLASS compares the block in X0-X3 against splat s and stores the 64-bit mask at frame
 // offset off. asmdecl does not check FP references hidden in a macro.
-#define CLASS(s, off) \
-	VPCMPEQB  s, Y0, Y2          \
-	VPMOVMSKB Y2, AX             \
-	VPCMPEQB  s, Y1, Y3          \
-	VPMOVMSKB Y3, BX             \
-	SHLQ      $32, BX            \
-	ORQ       BX, AX             \
-	MOVQ      AX, off(FP)
+#define CLASS(s, off)           \
+	MOVOU    s, X4          \
+	MOVOU    s, X5          \
+	MOVOU    s, X6          \
+	MOVOU    s, X7          \
+	PCMPEQB  X0, X4         \
+	PCMPEQB  X1, X5         \
+	PCMPEQB  X2, X6         \
+	PCMPEQB  X3, X7         \
+	PMOVMSKB X4, AX         \
+	PMOVMSKB X5, BX         \
+	PMOVMSKB X6, CX         \
+	PMOVMSKB X7, DX         \
+	SHLQ     $16, BX        \
+	SHLQ     $32, CX        \
+	SHLQ     $48, DX        \
+	ORQ      BX, AX         \
+	ORQ      DX, CX         \
+	ORQ      CX, AX         \
+	MOVQ     AX, off(FP)
 
 TEXT ·maskBlock(SB), NOSPLIT, $0-64
 	MOVQ    b_base+0(FP), SI
-	VMOVDQU (SI), Y0            // bytes 0-31
-	VMOVDQU 32(SI), Y1          // bytes 32-63
-	VMOVDQU mbQuote<>(SB), Y10
-	VMOVDQU mbBslash<>(SB), Y11
+	MOVOU   (SI), X0
+	MOVOU   16(SI), X1
+	MOVOU   32(SI), X2
+	MOVOU   48(SI), X3
+	CLASS(mbQuote<>(SB), quote+32)
+	CLASS(mbBslash<>(SB), bslash+40)
 	MOVBLZX isArray+24(FP), AX
 	TESTL   AX, AX
 	JNZ     arrayBrackets
-	VMOVDQU mbLbrace<>(SB), Y12
-	VMOVDQU mbRbrace<>(SB), Y13
-	JMP     haveBrackets
-arrayBrackets:
-	VMOVDQU mbLbrack<>(SB), Y12
-	VMOVDQU mbRbrack<>(SB), Y13
-haveBrackets:
-	CLASS(Y10, quote+32)
-	CLASS(Y11, bslash+40)
-	CLASS(Y12, open+48)
-	CLASS(Y13, close+56)
-
-	VZEROUPPER
+	CLASS(mbLbrace<>(SB), open+48)
+	CLASS(mbRbrace<>(SB), close+56)
 	RET
-
+arrayBrackets:
+	CLASS(mbLbrack<>(SB), open+48)
+	CLASS(mbRbrack<>(SB), close+56)
+	RET
 
 // func skipBlocks(data []byte, pos, depth int, isArray bool) (end, ndepth int, prevEscaped, prevInString uint64)
 //

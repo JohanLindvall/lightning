@@ -124,8 +124,7 @@ func TestGrowSliceEst(t *testing.T) {
 // SkipValue over the whole array.
 func TestArrayEndAt(t *testing.T) { checkArrayEndAt(t) }
 
-// checkArrayEndAt is the body, shared with the amd64 test that flips useSkipBlocks and
-// fastSkipAvail to cover every dispatch arm.
+// checkArrayEndAt is the body, shared with the amd64 test that flips useSkipBlocks.
 func checkArrayEndAt(t *testing.T) {
 	t.Helper()
 	arrays := []string{

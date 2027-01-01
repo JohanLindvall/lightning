@@ -11,6 +11,12 @@ import (
 //go:noescape
 func indexQuoteOrBackslashSSE2(b []byte, i int) int
 
+// indexStructuralSSE2 requires 16 bytes before i that hold no match, since its last block
+// may overlap them.
+//
+//go:noescape
+func indexStructuralSSE2(b []byte, i int) int
+
 //go:noescape
 func indexStructuralAVX2(b []byte, i int) int
 
@@ -25,6 +31,10 @@ var useAVX2 = cpu.X86.HasAVX2
 // useStructural512 selects indexStructuralAVX2's AVX-512 VBMI body. The assembly reads
 // it, so that the Go dispatch stays a single call.
 var useStructural512 = useAVX2 && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW && cpu.X86.HasAVX512VBMI && cpu.X86.HasBMI2
+
+// escapeScanMin is the input length from which indexEscape pays for its call against
+// walking words with SWAR, escape-dense input included.
+const escapeScanMin = 32
 
 // indexEscape returns the index of the first byte that JSON string encoding must escape
 // (a control byte < 0x20, '"' or '\\'), or len(b) if none.
@@ -63,9 +73,6 @@ func indexStructural(b []byte) int { return indexStructuralAt(b, 0) }
 // indexStructuralAt is indexStructural starting at i and returning an absolute index; see
 // indexCloseOrEscapeAt.
 func indexStructuralAt(b []byte, i int) int {
-	if !useAVX2 {
-		return i + indexStructuralScalar(b[i:])
-	}
 	// The guard makes both unchecked loads safe. Under structuralPrescan bytes only the
 	// VBMI body, with its masked load, beats the byte loop.
 	if uint(i)+structuralPrescan <= uint(len(b)) {
@@ -74,6 +81,9 @@ func indexStructuralAt(b []byte, i int) int {
 		}
 		if m := structuralMask(load64(b, i+8)); m != 0 {
 			return i + 8 + bits.TrailingZeros64(m)>>3
+		}
+		if !useAVX2 {
+			return indexStructuralSSE2(b, i+structuralPrescan)
 		}
 		return indexStructuralAVX2(b, i+structuralPrescan)
 	}

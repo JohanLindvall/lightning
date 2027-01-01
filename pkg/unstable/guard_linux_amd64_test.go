@@ -54,26 +54,22 @@ func TestAssemblyStaysInBounds(t *testing.T) {
 							_ = indexStructuralAVX2(b, i)
 						}
 					}
-					if savedA {
-						_ = indexStructural(b)
-					}
+					_ = indexStructural(b)
 				}
-				if bd.avx2 && savedC {
-					useCountAVX2 = true
-					for _, i := range []int{0, n / 2, n} {
-						_, _ = countBeforeClose(b, i, ',')
-					}
-					useCountAVX2 = savedC
+				useCountAVX2 = bd.avx2 && savedC
+				for _, i := range []int{0, n / 2, n} {
+					_, _ = countBeforeClose(b, i, ',')
 				}
+				useCountAVX2 = savedC
 				// An unterminated container, so every body scans to the end. The AVX2 tail's
 				// overlapping block must not start before the buffer either.
-				if savedB && n >= 2 {
+				if n >= 2 {
 					for k := range b {
 						b[k] = 'a'
 					}
 					b[0] = '['
-					for _, v := range []struct{ blocks, b512 bool }{{true, false}, {true, true}} {
-						if v.b512 && !savedB512 {
+					for _, v := range []struct{ blocks, b512 bool }{{false, false}, {true, false}, {true, true}} {
+						if v.blocks && !savedB || v.b512 && !savedB512 {
 							continue
 						}
 						useSkipBlocks, useSkipBlocks512 = v.blocks, v.b512
@@ -146,6 +142,47 @@ func TestNumberKernelsStayInBounds(t *testing.T) {
 						_, _, _ = parseFloatPoints(b, i, floats, 3)
 					}
 					restoreKernels()
+				}
+			}
+		}
+	}
+}
+
+// TestIndexShortInputs checks short inputs, for which the scanners load bytes outside b, at
+// every distance from a page's end and between bytes that would match.
+func TestIndexShortInputs(t *testing.T) {
+	avx2 := useAVX2
+	defer func() { useAVX2 = avx2 }()
+	page := guardedPage(t)
+	for k := range page {
+		page[k] = '"'
+	}
+	for _, useAVX2 = range []bool{false, avx2} {
+		for n := 0; n <= 70; n++ {
+			for off := len(page) - n - 20; off+n <= len(page); off++ {
+				b := page[off : off+n]
+				for pos := -1; pos < n; pos++ {
+					for k := range b {
+						b[k] = 'a'
+					}
+					want := n
+					if pos >= 0 {
+						b[pos], want = '\\', pos
+					}
+					for name, got := range map[string]int{
+						"quote":    indexQuoteOrBackslashSSE2(b, 0),
+						"quoteAt":  indexQuoteOrBackslashSSE2(page[:off+n], off) - off,
+						"escape":   indexEscapeSSE2(b),
+						"nonASCII": indexEscapeNonASCIISSE2(b),
+					} {
+						if got != want {
+							t.Fatalf("avx2=%v %s(len %d, %d from page end, match %d) = %d",
+								useAVX2, name, n, len(page)-off-n, pos, got)
+						}
+					}
+				}
+				for k := range b {
+					b[k] = '"'
 				}
 			}
 		}

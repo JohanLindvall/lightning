@@ -76,24 +76,23 @@ func BenchmarkSkipBlocksVariant(b *testing.B) {
 	}
 }
 
-// TestArrayEndAtVariants covers the three arms of the growth estimate's container scan: the
-// assembly loop, the Go block loop and the scalar element walk.
+// TestArrayEndAtVariants covers both amd64 arms of the growth estimate's container scan, the
+// assembly loop and the Go block loop.
 func TestArrayEndAtVariants(t *testing.T) {
-	sb, fs := useSkipBlocks, fastSkipAvail
-	defer func() { useSkipBlocks, fastSkipAvail = sb, fs }()
+	sb := useSkipBlocks
+	defer func() { useSkipBlocks = sb }()
 	for _, v := range []struct {
-		name             string
-		blocks, fastSkip bool
+		name   string
+		blocks bool
 	}{
-		{"asm", sb, fs},
-		{"goloop", false, fs},
-		{"scalar", false, false},
+		{"asm", true},
+		{"goloop", false},
 	} {
 		if v.blocks && !sb {
 			continue // no assembly on this host
 		}
 		t.Run(v.name, func(t *testing.T) {
-			useSkipBlocks, fastSkipAvail = v.blocks, v.fastSkip
+			useSkipBlocks = v.blocks
 			checkArrayEndAt(t)
 		})
 	}

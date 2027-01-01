@@ -3,7 +3,7 @@
 package unstable
 
 func countBodies() []countBody {
-	b := []countBody{{"bytes", func() func() {
+	b := []countBody{{"sse2", func() func() {
 		saved := useCountAVX2
 		useCountAVX2 = false
 		return func() { useCountAVX2 = saved }

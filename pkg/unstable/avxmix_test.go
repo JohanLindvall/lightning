@@ -17,7 +17,11 @@ import (
 // from YMM code into SSE code.
 func avxMixViolations(src string) []string {
 	lines := strings.Split(src, "\n")
-	macros := map[string][]string{}
+	type macro struct {
+		params []string
+		lines  []string
+	}
+	macros := map[string]macro{}
 	var body []string
 	for k := 0; k < len(lines); k++ {
 		l := lines[k]
@@ -36,18 +40,32 @@ func avxMixViolations(src string) []string {
 			k++
 		}
 		def[0] = strings.TrimSpace(strings.TrimPrefix(def[0], m[0]))
+		var params []string
 		if i := strings.Index(def[0], ")"); strings.HasPrefix(def[0], "(") && i >= 0 {
+			params = asmMacroArgs(def[0][1:i])
 			def[0] = def[0][i+1:]
 		}
-		macros[m[1]] = def
+		macros[m[1]] = macro{params, def}
 	}
 	var expand func(string, int) []string
 	expand = func(l string, depth int) []string {
 		code := strings.TrimSpace(stripAsmComment(l))
 		name := regexp.MustCompile(`^(\w+)\b`).FindString(code)
 		if def, ok := macros[name]; ok && depth < 8 {
+			args := map[string]string{}
+			if call := strings.TrimSpace(code[len(name):]); len(def.params) > 0 && strings.HasPrefix(call, "(") {
+				for k, a := range asmMacroArgs(call[1:strings.LastIndex(call, ")")]) {
+					args[def.params[k]] = a
+				}
+			}
 			var out []string
-			for _, d := range def {
+			for _, d := range def.lines {
+				d = regexp.MustCompile(`\w+`).ReplaceAllStringFunc(d, func(w string) string {
+					if a, ok := args[w]; ok {
+						return a
+					}
+					return w
+				})
 				for _, s := range strings.Split(d, ";") {
 					out = append(out, expand(s, depth+1)...)
 				}
@@ -90,6 +108,24 @@ func avxMixViolations(src string) []string {
 	return bad
 }
 
+// asmMacroArgs splits a macro's argument list at its top-level commas.
+func asmMacroArgs(s string) []string {
+	var args []string
+	depth, start := 0, 0
+	for i, c := range s {
+		switch {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == ',' && depth == 0:
+			args = append(args, strings.TrimSpace(s[start:i]))
+			start = i + 1
+		}
+	}
+	return append(args, strings.TrimSpace(s[start:]))
+}
+
 func stripAsmComment(l string) string {
 	if i := strings.Index(l, "//"); i >= 0 {
 		l = l[:i]
@@ -127,6 +163,8 @@ func TestAVXMixCheckFindsTheBug(t *testing.T) {
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tMOVQ    R11, X1\n\tVMOVDQU cbcClose<>(SB), Y0\n\tVZEROUPPER\n\tRET\n", 0},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tVZEROUPPER\n\tMOVOU (SI), X2\n\tRET\n", 0},
 		{"#define M \\\n\tVPCMPEQB Y1, Y2, Y3 \\\n\tVPMOVMSKB Y3, AX\n\nTEXT ·f(SB), NOSPLIT, $0\n\tM\n\tPCMPEQB X1, X2\n\tVZEROUPPER\n\tRET\n", 1},
+		// A macro passed to a macro, and a register that is clean only by its argument.
+		{"#define M(a, r) \\\n\tPCMPEQB a, r\n\n#define N(F) \\\n\tF((SI)(DI*1), X2)\n\nTEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tN(M)\n\tVZEROUPPER\n\tRET\n", 1},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tVMOVQ R11, X1\n\tVZEROUPPER\n\tRET\n", 0},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tRET\n", 1},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tJMP ·g(SB)\n", 1},

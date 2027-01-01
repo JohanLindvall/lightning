@@ -57,7 +57,7 @@ func randValue(r *rand.Rand, depth int) any {
 }
 
 // TestSkipContainerFastMatches tests skipContainerFast against the scalar oracle. Direct
-// calls are gated on fastSkipAvail: without AVX2, maskBlock would SIGILL. The SkipValue and
+// calls are gated on fastSkipAvail, as without it they reach skipContainer. The SkipValue and
 // truncation checks are not, and exercise whichever path this machine uses.
 func TestSkipContainerFastMatches(t *testing.T) {
 	cases := []string{

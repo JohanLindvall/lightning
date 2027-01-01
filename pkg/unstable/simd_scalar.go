@@ -24,6 +24,8 @@ func indexStructuralAt(b []byte, i int) int {
 	return i + indexStructuralScalar(b[i:])
 }
 
+const escapeScanMin = 48 // as on arm64
+
 func indexEscape(b []byte) int { return indexEscapeScalar(b) }
 
 func indexEscapeNonASCII(b []byte) int { return indexEscapeNonASCIIScalar(b) }
