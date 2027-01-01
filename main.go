@@ -2221,8 +2221,9 @@ func (g *gen) structOf(expr ast.Expr) *ast.StructType {
 }
 
 // structSkipIsCheap reports whether skipping a value of type expr is cheap enough to
-// presize a slice of them: it contains no slice, array, map or interface. Named types
-// other than structs count as cheap without being resolved, `any` included.
+// presize a slice of them: it contains no slice, array, map or interface literal. Named
+// types other than structs count as cheap, `any` included: declining them saves no
+// measurable time and allocates more.
 func (g *gen) structSkipIsCheap(expr ast.Expr) bool {
 	return g.structSkipIsCheapSeen(expr, map[string]bool{})
 }

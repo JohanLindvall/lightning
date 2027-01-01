@@ -148,8 +148,10 @@ Contracts and performance constraints for `pkg/unstable`.
     of the same size. Tighter would under-size honest documents; the
     `sizeof(element)` expansion is intrinsic (`bounds_test.go`).
 - **`slicePresize` declines** struct elements that transitively reach any slice,
-  array, map or interface field (`structSkipIsCheap`, cycle-safe through `seen` —
-  counting would deep-scan every subtree the decoder then walks again), fixed-array
+  array, map or interface literal (`structSkipIsCheap`, cycle-safe through `seen` —
+  counting would deep-scan every subtree the decoder then walks again; a field typed
+  `any` or a named slice or map does not count, because declining those saves no
+  measurable time and allocates more), fixed-array
   elements (`[][3]float64` rings: counting descends every coordinate, and the memclr
   of a presized backing outweighs growth), and slices of slices of slices/arrays.
   Named struct elements resolve through `g.types` like anonymous ones; `[]*Foo`
