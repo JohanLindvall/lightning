@@ -58,13 +58,22 @@ func CountArrayElements(data []byte, i int) int {
 				// earlier), so for bracket-free elements the estimate matches and
 				// it is a presize hint regardless: a wrong count mis-sizes the
 				// slice, never misdecodes.
-				rel := bytes.IndexByte(data[i:], ']')
-				if rel < 0 {
+				//
+				// Elements that are arrays themselves are the exception: the
+				// first ']' only ends the next one, which sized a [][]float64
+				// of thousands at 65 and left append to grow it. Their array's
+				// own end is found by the container skip's block loop.
+				end := i + bytes.IndexByte(data[i:], ']')
+				if data[i] == '[' {
+					end = arrayEndAt(data, i) - 1
+				}
+				if end < i {
 					return n
 				}
-				span := i + rel - open // '[' .. approximate ']'
-				sampled := i - open    // bytes covering n elements
+				span := end - open  // '[' .. approximate ']'
+				sampled := i - open // bytes covering n elements
 				est := n * span / sampled
+				est += est/8 + 1 // one short costs a regrowth; see GrowSliceEst
 				// Clamp to what the span can structurally hold. The result is a
 				// make() capacity, so an estimate the document's bytes cannot
 				// justify is not merely a bad hint — it is an allocation linear

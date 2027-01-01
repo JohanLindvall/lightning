@@ -41,9 +41,8 @@ func EscapeString(s []byte, out *strings.Builder) {
 		// First non-ASCII byte. The prefix is ASCII, so s is valid UTF-8 exactly
 		// when the remainder is; decide once here.
 		if !utf8.Valid(s[pos:]) {
-			out.Write(s[:pos])
 			var buf [128]byte
-			out.Write(escapeInvalidInto(s[pos:], buf[:0]))
+			writeEscaped(out, s[:pos], escapeInvalidInto(s[pos:], buf[:0]))
 			return
 		}
 		// Valid UTF-8: multibyte sequences need no escaping, so resume the
@@ -54,9 +53,8 @@ func EscapeString(s []byte, out *strings.Builder) {
 			out.Write(s)
 			return
 		}
-		out.Write(s[:pos])
 		var buf [128]byte
-		out.Write(escapeValidInto(s[pos:], buf[:0]))
+		writeEscaped(out, s[:pos], escapeValidInto(s[pos:], buf[:0]))
 		return
 	}
 	// First interesting byte is an escape byte, so the remainder has NOT had its
@@ -66,9 +64,17 @@ func EscapeString(s []byte, out *strings.Builder) {
 	// scratch buffer. The scratch for the escaped tail is stack-backed: it never
 	// escapes (the Builder copies it), so when the escaped tail fits it costs no
 	// allocation; a longer tail regrows on the heap as before.
-	out.Write(s[:pos])
 	var buf [128]byte
-	out.Write(EscapeStringInto(s[pos:], buf[:0]))
+	writeEscaped(out, s[:pos], EscapeStringInto(s[pos:], buf[:0]))
+}
+
+// writeEscaped writes a clean prefix and its escaped tail, growing out at most
+// once: written one after the other, a fresh Builder allocates for the prefix
+// and again for the tail.
+func writeEscaped(out *strings.Builder, prefix, tail []byte) {
+	out.Grow(len(prefix) + len(tail))
+	out.Write(prefix)
+	out.Write(tail)
 }
 
 // EscapeStringInto appends the JSON-escaped form of s to out and returns the

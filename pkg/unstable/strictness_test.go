@@ -257,7 +257,7 @@ func numberCorpus() []string {
 // parsed one — same accept/reject decision, same error identity, same token end.
 // Without this the two disagree in whichever direction the readers happen to
 // drift, which is precisely the C5 defect (SkipNumber's span is a superset of
-// scanFloat's grammar).
+// ReadFloat64OrNull's grammar).
 func TestReadNumberAcceptSetMatchesFloat64(t *testing.T) {
 	for _, in := range numberCorpus() {
 		data := []byte(in)

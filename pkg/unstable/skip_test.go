@@ -40,7 +40,7 @@ func TestSkipValue(t *testing.T) {
 		{"truncated array", `[1,2`, 4, ErrTruncated},
 
 		// Exercise the recursive descent and stray-bracket branches in
-		// skipObject / skipArray.
+		// skipContainer.
 		{"array of arrays", `[[1],[2,[3]]]x`, 13, nil},
 		{"array of objects", `[{"a":1},{"b":2}]x`, 17, nil},
 		{"object of arrays", `{"a":[1,2],"b":[]}x`, 18, nil},

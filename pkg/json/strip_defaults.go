@@ -191,30 +191,6 @@ func (s *stripper) emitField(write, wsStart, keyStart, keyEnd, colonPos, valStar
 	return write + copy(out[write:], in[valStart:valEnd])
 }
 
-// emitFieldSnap is emitField reading the member's bytes from the snapshot in
-// s.scratch instead of from in, where scratch[i-base] is in[i]. It re-emits a
-// member handle has already written over; nothing else needs it.
-//
-// It is a second function rather than a src/base pair threaded through emitField
-// because the parameterized single form costs 88 against the inliner's budget of
-// 80: emitField would stop inlining and every kept member's emit — the hot one —
-// would pay a call frame to serve this rare one. This copy is out of line (cost
-// 93) and belongs there. Same reasoning as the whitespace-skip blocks this file
-// expands by hand rather than factoring into a helper.
-func (s *stripper) emitFieldSnap(base, write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) int {
-	snap, out := s.scratch, s.out
-	if s.ws == PreserveWhitespace {
-		return write + copy(out[write:], snap[wsStart-base:valEnd-base])
-	}
-	if colonPos == keyEnd && valStart == keyEnd+1 {
-		return write + copy(out[write:], snap[keyStart-base:valEnd-base])
-	}
-	write += copy(out[write:], snap[keyStart-base:keyEnd-base])
-	out[write] = ':'
-	write++
-	return write + copy(out[write:], snap[valStart-base:valEnd-base])
-}
-
 // compactValue copies src to dst with inter-token whitespace dropped, and returns
 // the number of bytes written. String tokens are copied whole, so a space inside a
 // string survives; a truncated string (malformed input) falls back to copying the
@@ -242,30 +218,29 @@ func compactValue(dst, src []byte) int {
 	return n
 }
 
-// emitKeptCompact emits a kept member as key:value with RemoveWhitespace's
-// guarantee applied, reading the member's bytes from src, where src[i-base] is
-// in[i] (base 0 reads the input directly; a snapshot passes its own base).
+// emitKept emits a member that is kept although its value was dropped, from its
+// original bytes. valStart is the byte after the colon.
 //
-// The kept member is the one piece of output this walker emits without having
-// decided every byte of it — everywhere else the bytes are copied token by token,
-// here a whole original span is replayed — so it is also the one place the
-// promised output shape has to be re-imposed rather than inherited. Dropping the
-// post-colon run fixes the scalar case; a container value additionally goes
-// through compactValue, since its interior whitespace was never inspected.
-// PreserveWhitespace wants the span verbatim by definition and AssumeCompact by
-// assertion, so both keep taking emitField/emitFieldSnap instead.
-func (s *stripper) emitKeptCompact(src []byte, base, write, keyStart, keyEnd, valStart, valEnd int) int {
-	for valStart < valEnd && src[valStart-base] <= ' ' {
+// It is the one piece of output this walker emits without having decided every byte
+// of it: elsewhere the bytes are copied token by token, here a whole original span
+// is replayed. So RemoveWhitespace has to be re-imposed: the run after the colon is
+// dropped, and a container value goes through compactValue. PreserveWhitespace wants
+// the span verbatim by definition and AssumeCompact by assertion.
+func (s *stripper) emitKept(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) int {
+	if s.ws != RemoveWhitespace {
+		return s.emitField(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd)
+	}
+	in, out := s.in, s.out
+	for valStart < valEnd && in[valStart] <= ' ' {
 		valStart++
 	}
-	out := s.out
-	write += copy(out[write:], src[keyStart-base:keyEnd-base])
+	write += copy(out[write:], in[keyStart:keyEnd])
 	out[write] = ':'
 	write++
-	if valStart < valEnd && (src[valStart-base] == '{' || src[valStart-base] == '[') {
-		return write + compactValue(out[write:], src[valStart-base:valEnd-base])
+	if valStart < valEnd && (in[valStart] == '{' || in[valStart] == '[') {
+		return write + compactValue(out[write:], in[valStart:valEnd])
 	}
-	return write + copy(out[write:], src[valStart-base:valEnd-base])
+	return write + copy(out[write:], in[valStart:valEnd])
 }
 
 // The two non-offset values of handle's per-member snapBase (see there): no early
@@ -314,27 +289,22 @@ func (s *stripper) snapshotMember(read, wsStart, keyStart, keyEnd int) int {
 // Out of line for the same reason snapshotMember is — both arms are cold, and
 // expanding them into handle's member loop only lengthens it.
 func (s *stripper) finishEarly(snapBase, write, localStartWrite, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) (int, bool) {
-	switch {
-	case snapBase == snapDropped:
+	if snapBase == snapDropped {
 		return localStartWrite, false // rewind: drop the member (and its whitespace/comma)
-	case valEnd-snapBase <= len(s.scratch):
-		// The kept member, re-emitted from the snapshot: its own bytes in the
-		// input have been written over by the speculative write and the
-		// recursion whenever output aliases input.
-		if s.ws == RemoveWhitespace {
-			return s.emitKeptCompact(s.scratch, snapBase, write, keyStart, keyEnd, valStart, valEnd), true
-		}
-		return s.emitFieldSnap(snapBase, write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd), true
-	default:
-		// The walk ran past the end SkipValue found over the same bytes, so the
-		// snapshot stops short of the member. That takes malformed input — the
-		// two agree everywhere else — and leaves the input as the only source;
-		// it is the intact one whenever output is a buffer of its own.
-		if s.ws == RemoveWhitespace {
-			return s.emitKeptCompact(s.in, 0, write, keyStart, keyEnd, valStart, valEnd), true
-		}
-		return s.emitField(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd), true
 	}
+	// Re-emit from the snapshot: whenever output aliases input, the member's own
+	// bytes have been written over by the speculative write and the recursion. The
+	// snapshot stops short only when the walk ran past the end SkipValue found over
+	// the same bytes, which takes malformed input, or when none was needed; the
+	// input is then the source.
+	if valEnd-snapBase > len(s.scratch) {
+		snapBase = 0
+	} else {
+		in := s.in
+		s.in = s.scratch
+		defer func() { s.in = in }()
+	}
+	return s.emitKept(write, wsStart-snapBase, keyStart-snapBase, keyEnd-snapBase, colonPos-snapBase, valStart-snapBase, valEnd-snapBase), true
 }
 
 // handle strips the value beginning at in[read], appending the kept bytes at
@@ -373,7 +343,8 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 	}
 
 	switch in[read] {
-	case '{':
+	case '{', '[':
+		open, closer := in[read], in[read]+2
 		read++
 		// Peek past inter-token whitespace for the close, exactly as the member-value
 		// container branch below does. Without the peek "{ }" was not recognized as
@@ -383,21 +354,21 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 		// mode, unminified) behind output that still looks like valid JSON. read is
 		// deliberately left where it was when the container is not empty: the member
 		// loop needs the leading whitespace to preserve it. (The skip is expanded
-		// here rather than factored into a helper for the reason AGENTS.md records:
-		// a helper wrapping the two-compare fast path plus SkipWSRun costs more than
-		// the inliner's budget, so it would cost a call frame per container.)
-		peekObj := read
-		if !compact && uint(peekObj) < uint(dataLen) && in[peekObj] <= ' ' {
-			peekObj++
-			if uint(peekObj) < uint(dataLen) && in[peekObj] <= ' ' {
-				peekObj = unstable.SkipWSRun(in, peekObj+1)
+		// here rather than factored into a helper: a helper wrapping the two-compare
+		// fast path plus SkipWSRun costs more than the inliner's budget, so it would
+		// cost a call frame per container.)
+		peek := read
+		if !compact && uint(peek) < uint(len(in)) && in[peek] <= ' ' {
+			peek++
+			if uint(peek) < uint(len(in)) && in[peek] <= ' ' {
+				peek = unstable.SkipWSRun(in, peek+1)
 			}
 		}
-		if uint(peekObj) < uint(dataLen) && in[peekObj] == '}' {
-			return peekObj + 1, write
+		if uint(peek) < uint(dataLen) && in[peek] == closer {
+			return peek + 1, write
 		}
 		startWrite := write
-		out[write] = '{'
+		out[write] = open
 		write++
 		written := false
 		for {
@@ -420,170 +391,176 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 					read = unstable.SkipWSRun(in, read+1)
 				}
 			}
-			if uint(read) >= uint(dataLen) || in[read] != '"' {
-				return eject()
-			}
-			keyStart := read
-			// Inline the no-escape close-quote scan (one SIMD pass) so the common
-			// unescaped key skips SkipString's non-inlinable call frame; escaped or
-			// truncated keys fall back to SkipString. Same trick on the value reads below.
-			ke := unstable.IndexCloseOrEscapeAt(in, read+1)
-			keyEnd := ke + 1
-			if uint(ke) >= uint(dataLen) || in[ke] != '"' {
-				var err error
-				if keyEnd, err = unstable.SkipString(in, read); err != nil {
+			if open == '[' {
+				if preserve {
+					write += copy(out[write:], in[wsStart:read]) // element's leading whitespace
+				}
+				tmpWrite := write
+				read, write = s.handle(read, write, depth+1)
+				if tmpWrite == write {
+					write = localStartWrite // element stripped away; rewind
+				} else {
+					written = true
+				}
+			} else {
+				if uint(read) >= uint(dataLen) || in[read] != '"' {
 					return eject()
 				}
-			}
-			read = keyEnd
-			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
-				read++
-				if uint(read) < uint(len(in)) && in[read] <= ' ' {
-					read = unstable.SkipWSRun(in, read+1)
+				keyStart := read
+				// Inline the no-escape close-quote scan (one SIMD pass) so the common
+				// unescaped key skips SkipString's non-inlinable call frame; escaped or
+				// truncated keys fall back to SkipString. Same trick on the value reads below.
+				ke := unstable.IndexCloseOrEscapeAt(in, read+1)
+				keyEnd := ke + 1
+				if uint(ke) >= uint(dataLen) || in[ke] != '"' {
+					var err error
+					if keyEnd, err = unstable.SkipString(in, read); err != nil {
+						return eject()
+					}
 				}
-			}
-			colonPos := read
-			if uint(read) >= uint(dataLen) || in[read] != ':' {
-				// Missing ':' — copy the key, then eject.
-				write += copy(out[write:], in[keyStart:keyEnd])
-				return eject()
-			}
-			read++
-			tmpRead := read
+				read = keyEnd
+				if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
+					read++
+					if uint(read) < uint(len(in)) && in[read] <= ' ' {
+						read = unstable.SkipWSRun(in, read+1)
+					}
+				}
+				colonPos := read
+				if uint(read) >= uint(dataLen) || in[read] != ':' {
+					// Missing ':' — copy the key, then eject.
+					write += copy(out[write:], in[keyStart:keyEnd])
+					return eject()
+				}
+				read++
+				tmpRead := read
 
-			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
-				read++
-				if uint(read) < uint(len(in)) && in[read] <= ' ' {
-					read = unstable.SkipWSRun(in, read+1)
+				if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
+					read++
+					if uint(read) < uint(len(in)) && in[read] <= ' ' {
+						read = unstable.SkipWSRun(in, read+1)
+					}
 				}
-			}
-			valueEmpty := true
-			// A container value is the one member shape whose bytes reach out
-			// before the member's fate is known, so that branch has to decide
-			// early and hand the answer down to the drop-or-keep block below;
-			// see the '{', '[' case. One int carries it, to keep this loop's
-			// live set where it was: snapNone (the ordinary path — nothing has
-			// been written for this member, so that block can still read the key
-			// and the value out of the input), snapDropped (decided early, not a
-			// kept key), or the base offset in s.scratch of the snapshot of the
-			// member's original bytes (decided early, kept).
-			snapBase := snapNone
-			if uint(read) < uint(dataLen) {
-				switch in[read] {
-				case '"':
-					ve := unstable.IndexCloseOrEscapeAt(in, read+1)
-					valEnd := ve + 1
-					if uint(ve) >= uint(dataLen) || in[ve] != '"' {
-						var err error
-						if valEnd, err = unstable.SkipString(in, read); err != nil {
-							// Bad string: eject from the original position.
-							read, write = tmpRead, localStartWrite
-							return eject()
+				valueEmpty := true
+				// A container value is the one member shape whose bytes reach out
+				// before the member's fate is known, so that branch has to decide
+				// early and hand the answer down to the drop-or-keep block below;
+				// see the '{', '[' case. One int carries it, to keep this loop's
+				// live set where it was: snapNone (the ordinary path — nothing has
+				// been written for this member, so that block can still read the key
+				// and the value out of the input), snapDropped (decided early, not a
+				// kept key), or the base offset in s.scratch of the snapshot of the
+				// member's original bytes (decided early, kept).
+				snapBase := snapNone
+				if uint(read) < uint(dataLen) {
+					switch in[read] {
+					case '"':
+						ve := unstable.IndexCloseOrEscapeAt(in, read+1)
+						valEnd := ve + 1
+						if uint(ve) >= uint(dataLen) || in[ve] != '"' {
+							var err error
+							if valEnd, err = unstable.SkipString(in, read); err != nil {
+								// Bad string: eject from the original position.
+								read, write = tmpRead, localStartWrite
+								return eject()
+							}
 						}
-					}
-					if !s.isDefault(in[read+1 : valEnd-1]) {
-						valueEmpty = false
-						write = s.emitField(write, wsStart, keyStart, keyEnd, colonPos, read, valEnd)
-					}
-					read = valEnd
-				case '{', '[':
-					closeBrace := byte('}')
-					if in[read] == '[' {
-						closeBrace = ']'
-					}
-					peek := read + 1
-					if !compact && uint(peek) < uint(dataLen) && in[peek] <= ' ' {
-						peek++
-						if uint(peek) < uint(dataLen) && in[peek] <= ' ' {
-							peek = unstable.SkipWSRun(in, peek+1)
+						if !s.isDefault(in[read+1 : valEnd-1]) {
+							valueEmpty = false
+							write = s.emitField(write, wsStart, keyStart, keyEnd, colonPos, read, valEnd)
 						}
+						read = valEnd
+					case '{', '[':
+						closeBrace := in[read] + 2
+						peek := read + 1
+						if !compact && uint(peek) < uint(dataLen) && in[peek] <= ' ' {
+							peek++
+							if uint(peek) < uint(dataLen) && in[peek] <= ' ' {
+								peek = unstable.SkipWSRun(in, peek+1)
+							}
+						}
+						if uint(peek) < uint(dataLen) && in[peek] == closeBrace {
+							read = peek + 1 // empty nested container — drop the member
+							break
+						}
+						// Everything below this point writes speculatively: the key
+						// and colon (or the preserved prefix), then whatever the
+						// recursion emits, all rewound if the value strips to
+						// nothing. out may alias in — StripDefaults documents
+						// output == input[:0] — so those writes land on this
+						// member's own bytes, and both things the drop-or-keep
+						// decision below needs would then be read back clobbered:
+						// the key (silently flipping the decision) and the original
+						// span a kept member is re-emitted from. Take them here,
+						// while the input is certainly intact. The keep test is a
+						// pure function of the key, so it can simply move; the bytes
+						// need a copy, taken only when the key is kept so that the
+						// ordinary member costs nothing and allocates nothing.
+						//
+						// One scratch serves every nesting level: a deeper frame
+						// overwrites it only by snapshotting a kept member of its
+						// own, and such a member is then always emitted (stripped or
+						// verbatim), which leaves every container enclosing it
+						// non-empty — so no outer frame ever reaches back for a
+						// snapshot a deeper one replaced.
+						//
+						// Only a kept key needs any of that, and only a key whose
+						// length matches a keep entry can be kept — keepKey's own
+						// length pre-filter, which is exact in the negative
+						// direction. Leading with it keeps the ordinary container
+						// member (empty keep list, or no candidate of that length)
+						// at one compare instead of a call; a container-dense
+						// document has as many of those as it has members, and a
+						// call each measured ~4% on the pretty benchmark. The key
+						// span is the quotes plus the name, and both key reads above
+						// land past a closing quote, so it is never below 2 and the
+						// subtraction never hands hasLen a negative shift.
+						snapBase = snapDropped
+						if hasLen(s.keepLens, keyEnd-keyStart-2) {
+							snapBase = s.snapshotMember(read, wsStart, keyStart, keyEnd)
+						}
+						// Non-empty nested value: write key + colon (or the verbatim
+						// "ws key : ws" prefix when preserving), then recurse.
+						if preserve {
+							write += copy(out[write:], in[wsStart:read])
+						} else {
+							write += copy(out[write:], in[keyStart:keyEnd])
+							out[write] = ':'
+							write++
+						}
+						tmpWrite := write
+						read, write = s.handle(read, write, depth+1)
+						if tmpWrite != write {
+							valueEmpty = false
+						} else {
+							write = postComma // rewind the key+colon; keepKey may still emit
+						}
+					default:
+						end := findDelimiter(in, read)
+						if !s.isDefault(in[read:end]) {
+							valueEmpty = false
+							write = s.emitField(write, wsStart, keyStart, keyEnd, colonPos, read, end)
+						}
+						read = end
 					}
-					if uint(peek) < uint(dataLen) && in[peek] == closeBrace {
-						read = peek + 1 // empty nested container — drop the member
-						break
-					}
-					// Everything below this point writes speculatively: the key
-					// and colon (or the preserved prefix), then whatever the
-					// recursion emits, all rewound if the value strips to
-					// nothing. out may alias in — StripDefaults documents
-					// output == input[:0] — so those writes land on this
-					// member's own bytes, and both things the drop-or-keep
-					// decision below needs would then be read back clobbered:
-					// the key (silently flipping the decision) and the original
-					// span a kept member is re-emitted from. Take them here,
-					// while the input is certainly intact. The keep test is a
-					// pure function of the key, so it can simply move; the bytes
-					// need a copy, taken only when the key is kept so that the
-					// ordinary member costs nothing and allocates nothing.
-					//
-					// One scratch serves every nesting level: a deeper frame
-					// overwrites it only by snapshotting a kept member of its
-					// own, and such a member is then always emitted (stripped or
-					// verbatim), which leaves every container enclosing it
-					// non-empty — so no outer frame ever reaches back for a
-					// snapshot a deeper one replaced.
-					//
-					// Only a kept key needs any of that, and only a key whose
-					// length matches a keep entry can be kept — keepKey's own
-					// length pre-filter, which is exact in the negative
-					// direction. Leading with it keeps the ordinary container
-					// member (empty keep list, or no candidate of that length)
-					// at one compare instead of a call; a container-dense
-					// document has as many of those as it has members, and a
-					// call each measured ~4% on the pretty benchmark. The key
-					// span is the quotes plus the name, and both key reads above
-					// land past a closing quote, so it is never below 2 and the
-					// subtraction never hands hasLen a negative shift.
-					snapBase = snapDropped
-					if hasLen(s.keepLens, keyEnd-keyStart-2) {
-						snapBase = s.snapshotMember(read, wsStart, keyStart, keyEnd)
-					}
-					// Non-empty nested value: write key + colon (or the verbatim
-					// "ws key : ws" prefix when preserving), then recurse.
-					if preserve {
-						write += copy(out[write:], in[wsStart:read])
-					} else {
-						write += copy(out[write:], in[keyStart:keyEnd])
-						out[write] = ':'
-						write++
-					}
-					tmpWrite := write
-					read, write = s.handle(read, write, depth+1)
-					if tmpWrite != write {
-						valueEmpty = false
-					} else {
-						write = postComma // rewind the key+colon; keepKey may still emit
-					}
-				default:
-					end := findDelimiter(in, read)
-					if !s.isDefault(in[read:end]) {
-						valueEmpty = false
-						write = s.emitField(write, wsStart, keyStart, keyEnd, colonPos, read, end)
-					}
-					read = end
 				}
-			}
-			if valueEmpty {
-				switch {
-				case snapBase != snapNone:
-					// Decided early because the value was a container: both
-					// outcomes live in finishEarly, out of line. written only
-					// ever goes true, so a dropped member must not clear it.
-					var emitted bool
-					write, emitted = s.finishEarly(snapBase, write, localStartWrite, wsStart, keyStart, keyEnd, colonPos, tmpRead, read)
-					written = written || emitted
-				case s.keepKey(in[keyStart:keyEnd]):
-					if s.ws == RemoveWhitespace {
-						write = s.emitKeptCompact(in, 0, write, keyStart, keyEnd, tmpRead, read)
-					} else {
-						write = s.emitField(write, wsStart, keyStart, keyEnd, colonPos, tmpRead, read)
+				if valueEmpty {
+					switch {
+					case snapBase != snapNone:
+						// Decided early because the value was a container: both
+						// outcomes live in finishEarly, out of line. written only
+						// ever goes true, so a dropped member must not clear it.
+						var emitted bool
+						write, emitted = s.finishEarly(snapBase, write, localStartWrite, wsStart, keyStart, keyEnd, colonPos, tmpRead, read)
+						written = written || emitted
+					case s.keepKey(in[keyStart:keyEnd]):
+						write = s.emitKept(write, wsStart, keyStart, keyEnd, colonPos, tmpRead, read)
+						written = true
+					default:
+						write = localStartWrite // rewind: drop the member (and its whitespace/comma)
 					}
+				} else {
 					written = true
-				default:
-					write = localStartWrite // rewind: drop the member (and its whitespace/comma)
 				}
-			} else {
-				written = true
 			}
 			wsBeforeDelim := read
 			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
@@ -598,86 +575,14 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 			switch in[read] {
 			case ',':
 				read++
-			case '}':
+			case closer:
 				if write == startWrite+1 {
-					return read + 1, startWrite // object emptied
+					return read + 1, startWrite // emptied
 				}
 				if preserve {
 					write += copy(out[write:], in[wsBeforeDelim:read])
 				}
-				out[write] = '}'
-				write++
-				return read + 1, write
-			default:
-				return eject()
-			}
-		}
-	case '[':
-		read++
-		// The same whitespace peek as the object case above. "[ ]" reached the right
-		// answer without it — the element loop's lone whitespace-only "element" is an
-		// empty scalar token that emits nothing, so the array still came out empty
-		// and was dropped — but only by a longer route through findDelimiter, and
-		// only as long as that route holds. Deciding emptiness here makes the two
-		// container cases agree by construction.
-		peekArr := read
-		if !compact && uint(peekArr) < uint(dataLen) && in[peekArr] <= ' ' {
-			peekArr++
-			if uint(peekArr) < uint(dataLen) && in[peekArr] <= ' ' {
-				peekArr = unstable.SkipWSRun(in, peekArr+1)
-			}
-		}
-		if uint(peekArr) < uint(dataLen) && in[peekArr] == ']' {
-			return peekArr + 1, write
-		}
-		startWrite := write
-		out[write] = '['
-		write++
-		written := false
-		for {
-			localStartWrite := write
-			if written {
-				out[write] = ','
-				write++
-			}
-			wsStart := read
-			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
-				read++
-				if uint(read) < uint(len(in)) && in[read] <= ' ' {
-					read = unstable.SkipWSRun(in, read+1)
-				}
-			}
-			if preserve {
-				write += copy(out[write:], in[wsStart:read]) // element's leading whitespace
-			}
-			tmpWrite := write
-			read, write = s.handle(read, write, depth+1)
-			if tmpWrite == write {
-				write = localStartWrite // element stripped away; rewind
-			} else {
-				written = true
-			}
-			wsBeforeDelim := read
-			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
-				read++
-				if uint(read) < uint(len(in)) && in[read] <= ' ' {
-					read = unstable.SkipWSRun(in, read+1)
-				}
-			}
-			if uint(read) >= uint(dataLen) {
-				return eject()
-			}
-			switch in[read] {
-			case ',':
-				read++
-			case ']':
-				if write == startWrite+1 {
-					return read + 1, startWrite // array emptied
-				}
-				if preserve {
-					write += copy(out[write:], in[wsBeforeDelim:read])
-				}
-				out[write] = ']'
+				out[write] = closer
 				write++
 				return read + 1, write
 			default:

@@ -50,18 +50,18 @@ func SkipValue(data []byte, i int) (int, error) {
 					return j + 1, nil
 				}
 				// A scalar first element used to send the whole array to
-				// skipArray, on the reasoning that one vectorized structural
+				// skipContainer, on the reasoning that one vectorized structural
 				// scan already reaches its ']'. That is true of an array of
 				// nothing but scalars and false of every other array a scalar
 				// happens to open — the [timestamp,"value"] pair a Prometheus
-				// matrix is made of is the case in point, where skipArray then
+				// matrix is made of is the case in point, where skipContainer then
 				// pays a structural jump, a SkipString call and its own frame
 				// for a twenty-byte value the block scan settles in one block.
 				//
 				// Sixteen bytes of SWAR, written out here rather than reached
 				// through indexStructuralAt, decide between them. A ']' within
 				// them is the array's close — nothing before it was a string or
-				// a container, so the answer is already in hand and skipArray's
+				// a container, so the answer is already in hand and skipContainer's
 				// frame is not paid at all. A '"' is a string the block scan
 				// absorbs and the scalar path would pay a call for. Anything
 				// else, and a long enough run of digits that neither appears,
@@ -98,7 +98,7 @@ func SkipValue(data []byte, i int) (int, error) {
 				}
 			}
 		}
-		return skipArray(data, i)
+		return skipContainer(data, i)
 	case 't':
 		if i+4 <= len(data) && string(data[i:i+4]) == "true" {
 			return i + 4, nil
@@ -198,51 +198,27 @@ func SkipNumber(data []byte, i int) (int, error) {
 	return i, nil
 }
 
-// skipObject and skipArray are the scalar container skips SkipValue falls back
-// to when the SIMD in-string-mask scan is unavailable or declines (see
-// skipContainerFast). They are *mutually recursive* — one Go frame per nesting
-// level — so they carry the same MaxDepth bound the other recursive walkers do
-// (decodeValue/decodeAnyObject/decodeAnyArray, stripper.handle). Without it the
-// recursion is unbounded and a hostile document exhausts the goroutine stack:
-// measured, a 20 MB array of the [0,[[[…]]]] shape (the leading scalar makes
-// SkipValue's fast-path probe decline, so every nested '[' recursed) died with
-// "goroutine stack exceeds 1000000000-byte limit / fatal error: stack overflow",
-// which recover *cannot* catch — the process goes down instead of an error
-// coming back. The bound belongs here rather than at the call sites because this
-// path is reachable from all of them: Get/Lookup/GetMany/GetPaths/Set/SetMany/
-// SetPaths/ObjectEach/ArrayEach, CountArrayElements, and every generated
-// decoder's unknown-field skip.
-//
-// depth counts enclosing containers with the outermost at 1, exactly as
-// decodeAny* does, so MaxDepth levels are accepted and level MaxDepth+1 returns
-// ErrMaxDepth — the same input set encoding/json accepts depth-wise. Cost is one
-// compare per '{' or '[', which AGENTS.md measured as flat (p=0.161) for the
-// analogous DecodeAny bound. The two-argument entry points are kept so the
-// differential oracle and benchmarks spell them unchanged; they are trivially
-// inlinable, so the extra frame is compiled away.
-func skipObject(data []byte, i int) (int, error) { return skipObjectDepth(data, i, 1) }
+// skipContainer is the scalar container skip SkipValue falls back to when the SIMD
+// in-string-mask scan is unavailable or declines (see skipContainerFast).
+func skipContainer(data []byte, i int) (int, error) { return skipDepth(data, i, 1) }
 
-func skipArray(data []byte, i int) (int, error) { return skipArrayDepth(data, i, 1) }
-
-func skipObjectDepth(data []byte, i, depth int) (int, error) {
+// skipDepth skips the container at data[i], jumping from one structural byte to
+// the next and recursing into nested containers; depth counts the open ones,
+// this one included. It carries the MaxDepth bound the other recursive walkers
+// do: without it a hostile document — a 20 MB array of the [0,[[[…]]]] shape,
+// whose leading scalar makes SkipValue decline the fast path — overflows the
+// goroutine stack, which recover cannot catch. The bound belongs here because
+// every lookup, edit, iteration and unknown-field skip can reach this path.
+func skipDepth(data []byte, i, depth int) (int, error) {
 	if depth > MaxDepth {
 		return i, ErrMaxDepth
 	}
-	// data[i] == '{'
+	closer := data[i] + 2 // '{' and '}', '[' and ']' are two apart
 	i++
 	for uint(i) < uint(len(data)) {
-		// Jump to the next structural byte, skipping inert content (keys' inner
-		// chars, numbers, bools, whitespace) in one vectorized pass — with
-		// indexStructural's first SWAR word written out here.
-		//
-		// That is not just the call frame. structuralMask needs six 64-bit
-		// immediates, and the callee re-materialises all six on every call,
-		// where in this loop they are loop-invariant and the compiler hoists
-		// them: a jump of eight bytes or fewer costs about twenty instructions
-		// here against sixty in the callee. The distances this loop walks are
-		// the bytes between one structural byte and the next — ':' and ',' and
-		// whitespace, a number, a literal — which is one to three bytes across
-		// an object and a number's width across an array of them.
+		// indexStructural's first SWAR word, written out: the next structural
+		// byte is usually within eight bytes, and in this loop the compiler
+		// hoists structuralMask's six constants, which a call rebuilds.
 		if uint(i)+8 <= uint(len(data)) {
 			if m := structuralMask(load64(data, i)); m != 0 {
 				i += bits.TrailingZeros64(m) >> 3
@@ -252,74 +228,19 @@ func skipObjectDepth(data []byte, i, depth int) (int, error) {
 		} else if i = indexStructuralAt(data, i); uint(i) >= uint(len(data)) {
 			break
 		}
-		switch data[i] {
-		case '}':
+		var err error
+		switch c := data[i]; c {
+		case closer:
 			return i + 1, nil
-		case '{':
-			end, err := skipObjectDepth(data, i, depth+1)
-			if err != nil {
-				return end, err
-			}
-			i = end
-		case '[':
-			end, err := skipArrayDepth(data, i, depth+1)
-			if err != nil {
-				return end, err
-			}
-			i = end
+		case '{', '[':
+			i, err = skipDepth(data, i, depth+1)
 		case '"':
-			end, err := SkipString(data, i)
-			if err != nil {
-				return end, err
-			}
-			i = end
-		default: // stray ']' (only on malformed input); step over it
+			i, err = SkipString(data, i)
+		default: // the other closer (only on malformed input); step over it
 			i++
 		}
-	}
-	return i, ErrTruncated
-}
-
-func skipArrayDepth(data []byte, i, depth int) (int, error) {
-	if depth > MaxDepth {
-		return i, ErrMaxDepth
-	}
-	// data[i] == '['
-	i++
-	for uint(i) < uint(len(data)) {
-		// The first SWAR word of the structural jump, inline; see skipObjectDepth.
-		if uint(i)+8 <= uint(len(data)) {
-			if m := structuralMask(load64(data, i)); m != 0 {
-				i += bits.TrailingZeros64(m) >> 3
-			} else if i = indexStructuralAt(data, i+8); uint(i) >= uint(len(data)) {
-				break
-			}
-		} else if i = indexStructuralAt(data, i); uint(i) >= uint(len(data)) {
-			break
-		}
-		switch data[i] {
-		case ']':
-			return i + 1, nil
-		case '[':
-			end, err := skipArrayDepth(data, i, depth+1)
-			if err != nil {
-				return end, err
-			}
-			i = end
-		case '{':
-			end, err := skipObjectDepth(data, i, depth+1)
-			if err != nil {
-				return end, err
-			}
-			i = end
-		case '"':
-			end, err := SkipString(data, i)
-			if err != nil {
-				return end, err
-			}
-			i = end
-		default: // stray '}' (only on malformed input); step over it
-			i++
+		if err != nil {
+			return i, err
 		}
 	}
 	return i, ErrTruncated

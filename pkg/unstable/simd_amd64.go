@@ -82,7 +82,7 @@ func indexCloseOrEscapeAt(b []byte, i int) int {
 // structuralPrescan is how many leading bytes indexStructural scans with the
 // scalar loop before falling back to the AVX2 routine. Unlike indexCloseOrEscape
 // (which the decode hot path calls for every key and string value), indexStructural
-// is reached only while skipping a value (skipObject/skipArray), where the input
+// is reached only while skipping a value (skipContainer), where the input
 // is typically token-dense JSON whose next structural byte is only a few bytes
 // away. A short scalar scan finds it without the per-call cost of the AVX2 routine
 // (the Go→assembly boundary and VZEROUPPER), which is not amortized when the
@@ -96,8 +96,8 @@ const structuralPrescan = 16
 func indexStructural(b []byte) int { return indexStructuralAt(b, 0) }
 
 // indexStructuralAt is indexStructural starting at i, returning an absolute
-// index — the shape every caller wants, since all three of them (skipObject,
-// skipArray and the scanner's container balance) wrote i += indexStructural(
+// index — the shape every caller wants, since both of them (skipContainer
+// and the scanner's container balance) wrote i += indexStructural(
 // data[i:]) and put i back. That reslice is seven instructions of len and cap
 // subtraction and a negative-length clamp, per structural jump, which on an
 // array of small values is once or twice an element; taking the offset costs

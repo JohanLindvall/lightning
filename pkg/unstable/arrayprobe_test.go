@@ -10,7 +10,7 @@ import (
 // TestSkipValueArrayProbeMatchesScalar pins SkipValue's array arm to the scalar
 // balancer it chooses between. The arm is a heuristic — it decides from the
 // first sixteen bytes after the opening bracket whether the block scan or
-// skipArray settles the value faster — and a heuristic is only allowed to cost
+// skipContainer settles the value faster — and a heuristic is only allowed to cost
 // speed, so on every WELL-FORMED array the two must return the same end.
 //
 // The shapes are chosen around the probe's boundaries rather than to look
@@ -74,10 +74,10 @@ func TestSkipValueArrayProbeMatchesScalar(t *testing.T) {
 	for _, tail := range []string{"", " ", strings.Repeat(" ", 17), strings.Repeat(" ", 80)} {
 		for _, d := range docs {
 			data := []byte(d + tail)
-			want, wantErr := skipArray(data, 0)
+			want, wantErr := skipContainer(data, 0)
 			got, gotErr := SkipValue(data, 0)
 			if got != want || (gotErr == nil) != (wantErr == nil) {
-				t.Fatalf("SkipValue(%q) = (%d, %v), skipArray = (%d, %v)", data, got, gotErr, want, wantErr)
+				t.Fatalf("SkipValue(%q) = (%d, %v), skipContainer = (%d, %v)", data, got, gotErr, want, wantErr)
 			}
 		}
 	}

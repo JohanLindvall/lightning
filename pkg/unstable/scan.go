@@ -10,7 +10,7 @@ package unstable
 // first byte" loop is O(n²) in the number of chunks a value arrives in.
 //
 // After [ValueScanner.Reset] the semantics are the scalar skip path's, byte for
-// byte: skipObject/skipArray's typed bracket balance (a stray closer of the
+// byte: skipContainer's typed bracket balance (a stray closer of the
 // OTHER kind is stepped over, not counted), SkipString's escape handling,
 // skipNumber's accept set of [0-9.eE+-] (it measures a number token, it does
 // not validate one) and the literal arms' exact match against
@@ -38,8 +38,8 @@ type ValueScanner struct {
 	isArray bool
 	lit     string // the bytes of a literal still to match
 	// kinds[d/64] bit d%64 is set when the container opened at depth d+1 is an
-	// object, clear when it is an array — the type stack skipObject and
-	// skipArray keep as their recursion. Never cleared: every bit is written
+	// object, clear when it is an array — the type stack skipContainer
+	// keeps as its recursion. Never cleared: every bit is written
 	// on the way down before it is read on the way up.
 	kinds [MaxDepth/64 + 1]uint64
 }
@@ -180,7 +180,7 @@ func (s *ValueScanner) Feed(chunk []byte, final bool) (n int, done bool, err err
 	return i, true, nil // scanDone: the caller fed past the end
 }
 
-// container is the balance loop, the flat form of skipObject and skipArray's
+// container is the balance loop, the flat form of skipContainer's
 // mutual recursion: indexStructural jumps to the next byte that can change the
 // state, and a closer of the kind the innermost container did NOT open is
 // stepped over exactly as those two do.

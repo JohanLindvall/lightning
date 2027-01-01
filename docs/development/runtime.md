@@ -6,8 +6,9 @@ Contracts and performance constraints for `pkg/unstable`.
 
 ## Numbers
 
-- **`scanFloat` is a straight-line fast path** in front of `scanFloatSlow`, the loop
-  form that is both fallback and oracle (`TestScanFloatFastMatchesSlow`). Fast shape:
+- **`ReadFloat64OrNull` is a straight-line fast path** in front of `readFloatSlow`,
+  the loop form that is both fallback and oracle, and also owns null, errors and the
+  strconv tier (`TestScanFloatFastMatchesSlow`). Fast shape:
   optional `-`, 1–7 integer digits, optional `.` + 1–24 fraction digits, a 1–5-digit
   exponent, ≤ 19 significant digits, and a 48-byte window in bounds; anything else
   goes whole to the slow path.
@@ -19,23 +20,22 @@ Contracts and performance constraints for `pkg/unstable`.
     so a token is never handed off after fast-path work. Leading fraction zeros are
     discounted only within the first word (that can send a number to the slow path
     early, never through wrongly).
-  - Clinger (`mant>>53 == 0 && uint(exp+22) <= 44`) and Eisel-Lemire are inline,
-    held bit-for-bit to `eiselLemire64`; the power-of-ten entry is taken by pointer
-    (a copied `[2]uint64` can't store-forward).
+  - Clinger (`mant>>53 == 0 && uint(exp+22) <= 44`) is inline; `eiselLemire64` is a
+    call, since inlining it saves nothing measurable. It takes the power-of-ten entry
+    by pointer (a copied `[2]uint64` can't store-forward).
   - `BenchmarkScanFloatShapes` must beat `BenchmarkScanFloatSlowShapes` on every
     shape.
 - **Float tiers**: Clinger (exact mantissa < 2^53, |exp| ≤ 22, one multiply or
   divide) → Eisel-Lemire (`powers_table.go`; bit-identical to strconv whenever it
   returns ok) → `strconv`. Locked by the differential fuzz
-  `TestParseFloatMatchesStrconv`. Don't remove EL. In `scanFloatSlow`, leading
+  `TestParseFloatMatchesStrconv`. Don't remove EL. In `readFloatSlow`, leading
   fraction zeros don't count toward the 19-digit budget (while `mant == 0` they only
   shift `exp`); a zero between nonzero digits is significant.
-- **The four-digit SWAR step** (`tryParse4Digits`; `is4Digits`/`parse4Digits` remain
-  only as its oracle, `TestTryParse4DigitsMatchesIs4Digits`) serves `scanFloatSlow`'s
-  fraction loop and the batch integer loops. `n*10000+v` is bit-identical to
-  `n*10+d`, wrap included.
-- **Integer readers** (`ReadInt64OrNull`/`ReadUint64OrNull`) choose per GOARCH
-  through `readerWordFold`:
+- **Integer readers** choose per GOARCH through `readerWordFold`. `ReadInt64OrNull`
+  and `ReadUint64OrNull` instantiate the generic `readInteger`, so the sign test is
+  settled at compile time; a `signed` parameter costs the signed reader 5–16%, and one
+  reader wrapping the other costs a call. `ParseInt`/`ParseUint` stay written out: the
+  same generic form costs them 25–48% at 5–16 digits.
   - off amd64, `digitRun` folds a word at a time — mod 2^64, so bit-identical to
     `n*10+d` with wrap and narrowing; cost 177, a leaf call; a run ending on a word
     boundary needs Go's unmasked shift, not `&63` (`TestDigitRunWordBoundary`);
@@ -64,15 +64,13 @@ Contracts and performance constraints for `pkg/unstable`.
   slice or fixed-array field whose element is a bare float64/int/uint kind here
   (float32/bool keep the generated loop).
   - Runs go to the [SIMD kernels](simd.md#native-number-kernels) first, then to a scalar loop that
-    calls the private `scanFloat` directly and inlines the integer fold: one
-    unchecked four-digit attempt, a four-digit loop entered only past four digits (so
-    short elements stay straight-line), a byte tail.
+    calls `ReadFloat64OrNull` or `ReadInt64OrNull` per element, with the separator
+    step inlined (`commaNumber`: a `,` and at most one space).
   - Semantics match the generated loop exactly (null root → nil slice / untouched
     array, null element → zero, overflow wraps, a truncated fraction is tolerated),
     locked by `batch_test.go`.
-  - The slice readers work on a local header copy (`s := *out` — the compiler can't
-    prove `*out` doesn't alias `data`) and store `*out = s` on every return, errors
-    included.
+  - The slice readers pass the header by value and store the result on every return,
+    errors included: the compiler can't prove `*out` doesn't alias `data`.
   - A fresh `[]float64` starts in a stack `[32]float64`: if the array closes inside
     it, the slice is allocated at its exact size and never counted; otherwise the
     reader presizes and copies the prefix. The path is gated on ≥ 80 bytes left and a
@@ -144,7 +142,8 @@ Contracts and performance constraints for `pkg/unstable`.
   - `CountArrayElements` — strings, maps, `json.RawMessage`, structs that are cheap to
     skip, slices of leaf slices: skips elements with `SkipValue`, but after
     `countSampleCap` (64) extrapolates from the bytes the sample spans to the first
-    `]`, clamped to `span/2`.
+    `]` (for elements that are arrays, to the array's own `]` by `arrayEndAt`), padded
+    by 1/8 like `GrowSliceEst` and clamped to `span/2` (`TestCountArrayElementsEstimate`).
   - The clamps keep crafted input from buying more allocation than an honest document
     of the same size. Tighter would under-size honest documents; the
     `sizeof(element)` expansion is intrinsic (`bounds_test.go`).
@@ -153,7 +152,7 @@ Contracts and performance constraints for `pkg/unstable`.
   counting would deep-scan every subtree the decoder then walks again), fixed-array
   elements (`[][3]float64` rings: counting descends every coordinate, and the memclr
   of a presized backing outweighs growth), and slices of slices of slices/arrays.
-  Named struct elements resolve through `g.structTypes` like anonymous ones; `[]*Foo`
+  Named struct elements resolve through `g.types` like anonymous ones; `[]*Foo`
   is sized like `[]Foo`.
 - **Growth without a count**:
   - The first append allocates `max(4, 256/sizeof(elem))` elements (a compile-time
@@ -171,7 +170,8 @@ Contracts and performance constraints for `pkg/unstable`.
     `GrowSliceEst`'s estimate with a 64× ceiling. The scan costs ~0.9 instructions a
     byte against 1.5–7 per saved allocated byte, so `ScanWorth` (cost 24, emitted at
     the call site — `GrowSliceSpan` costs 231) requires ≥ 32 elements, ≥ 4 KiB of
-    backing and JSON ≤ 5× that backing. Pointer-free slices keep flat 2×. Tests:
+    backing and JSON ≤ 5× that backing; lower floors speed up some documents and slow
+    others. Pointer-free slices keep flat 2×. Tests:
     `TestArrayEndAt`, `TestScanWorth`, `TestGrowSliceSpan`.
 - **Elements decode in place** into the freshly grown zero slot (`&(*out)[last]`):
   decoding a composite element into a local and appending it heap-allocates per
@@ -190,7 +190,7 @@ Contracts and performance constraints for `pkg/unstable`.
   splice two documents (`TestByteSliceStdlibParity`, `TestDecodeByteSlice`).
 - **`//lightning:arena`**: `unstable.Arena[T]` aliases `github.com/JohanLindvall/arena`'s
   typed arena, built by `NewArena[T]` with `arenaChunkBytes` (4 KiB) chunks.
-  `arenaCarve` reserves exclusive, exact regions (`len == cap`, so a caller's later
+  `newSlice` reserves exclusive, exact regions (`len == cap`, so a caller's later
   `append` reallocates instead of clobbering a neighbor); backings over
   `arenaMaxCarve` (512 B) get their own `make`. The generator threads a per-root
   `<prefix>Arenas` struct as `a`, one field per element kind (`arenaField`; batched
@@ -220,20 +220,37 @@ Contracts and performance constraints for `pkg/unstable`.
 
 ## Dynamic `any`, `Valid`, depth bounds
 
-- **`decodeAnyArray`** buffers up to 16 elements in a local `[16]any`, copies them
-  into an exact-size backing at `]`, and switches to a capacity-32 backing at element
-  17. The scratch stays separate from the returned slice (returning a slice of it
-  would move it to the heap). `[]` returns the shared `emptyAnyArray` (non-nil, zero
-  capacity) before the scratch is set up. Tests: `TestDecodeValueArrayBoundaries`,
+- **`[]any` and `map[string]any` in generated decoders** go to `DecodeAnySlice` and
+  `DecodeAnyMap` (`anyfield.go`; the `Compact` twins under `//lightning:compact`): one
+  dynamic decode per container. They enter `decodeAnyArray`/`decodeAnyObject` at
+  depth 0, which leaves the contents on the stack to be moved into the destination,
+  reusing its storage. `,nocopy` maps (aliased keys) and `//lightning:arena` keep the
+  generated loop. A field of a few numbers or booleans pays for fetching the state;
+  strings and anything longer gain. Tests: `anyfield_test.go`,
+  `dynamic_fields_by_directive`.
+- **`anyState`** (`anystate.go`, pooled) is the working memory of one dynamic
+  decode. Elements and members wait on its stacks until their container closes,
+  so a slice gets its exact size and a map its member count; number boxes, string
+  headers and bodies of at most 128 bytes are carved from chunks; keys are
+  remembered in a direct-mapped table. Carves follow `escbuf.go`'s rules:
+  exclusive, never reused, bounded retention — so a long string must not take a
+  header from the shared chunk, or a neighbor would pin its body. `release`
+  clears what the decode wrote to the stacks. The chunk cursors are integers
+  because a stored pointer costs a write barrier while the collector marks. A
+  scalar or empty root takes no state. Pairs and triples are one object, header
+  and elements together (`boxArray`); `[]` is the shared `emptyAnyArray`. Number
+  arrays go through the `parseFloatRun` kernel straight into the box chunk.
+  Inlining the string arm in the container loops, a fixed-size copy for short
+  bodies and a per-frame member buffer were measured and do not pay. Tests:
+  `any_state_test.go`, `TestDecodeValueArrayBoundaries`,
   `TestDecodeValueArrayTruncation`, `TestDecodeValueEmptyArrayOwnership`.
-- **`any.go` strings and numbers**: the number case calls `scanFloat` with the
-  strconv fallback inline, mirroring `ReadFloat64OrNull`. String values scan inline
+- **`any.go` strings and numbers**: the number case calls `ReadFloat64OrNull`. String values scan inline
   and, on an escape, continue in `decodeStringEscaped` from the backslash already
   found; keys use the inline trick and fall back to `ReadKey`. Errors match the
   readers' (`TestDecodeValueStringMatchesReader`). Maps and boxing contribute
   additional allocation and CPU costs compared with typed decoding.
 - **`DecodeValueNumber[Compact]`** (`json.DecodeAnyNumber[Compact]`) keeps numbers as
-  `json.Number` — the literal copied and validated by the same `scanFloat` scan —
+  `json.Number` — the literal copied and validated by the same `ReadFloat64OrNull` scan —
   threaded as a `number` flag through the object and array arms. pkg/unstable imports
   `encoding/json` only for this type (`TestDecodeAnyNumberMatchesUseNumber`).
 - **Literals** compare as constant strings (`string(data[i:i+4]) == "null"` is one
@@ -270,11 +287,11 @@ Contracts and performance constraints for `pkg/unstable`.
 - **Depth bounds.** `unstable.MaxDepth` is 10000, as in encoding/json. A stack
   overflow is fatal and `recover` can't catch it, so every recursive walker carries a
   depth: `decodeValue`↔`decodeAnyObject`/`decodeAnyArray` return `ErrMaxDepth`,
-  `stripper.handle` ejects, and the scalar skips go through `skipObjectDepth`/
-  `skipArrayDepth` (`TestSkipDepthBound`). The block scan is iterative.
+  `stripper.handle` ejects, and the scalar skips go through `skipDepth`
+  (`TestSkipDepthBound`). The block scan is iterative.
 - **Generated recursion** is bounded only where a cycle exists. `computeDepthThreading`
   builds the named-type reference graph over `allNamed()` (siblings included;
-  `namedRefs`, which unlike `markReferenced` keeps self-edges) and threads
+  `namedRefs`, which keeps self-edges) and threads
   `depth int` only through decoders of types that reach a cycle. A decoder that
   counts a level carries `depthGuard` at its top and passes `depth+1`: every struct
   decoder, plus each slice, array or map decoder whose element is a named slice or

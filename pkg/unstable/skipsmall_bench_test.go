@@ -70,7 +70,7 @@ func BenchmarkSkipSmallAtEnd(b *testing.B) {
 }
 
 // BenchmarkSkipSmallScalar is the same shapes through the scalar bracket
-// balance (skipObject/skipArray), the path SkipValue's probe declines to use
+// balance (skipContainer), the path SkipValue's probe declines to use
 // for them, so the two can be compared at the same document.
 func BenchmarkSkipSmallScalar(b *testing.B) {
 	for _, s := range smallShapes() {
@@ -81,9 +81,9 @@ func BenchmarkSkipSmallScalar(b *testing.B) {
 				var e int
 				var err error
 				if s.data[0] == '{' {
-					e, err = skipObject(s.data, 0)
+					e, err = skipContainer(s.data, 0)
 				} else {
-					e, err = skipArray(s.data, 0)
+					e, err = skipContainer(s.data, 0)
 				}
 				if err != nil {
 					b.Fatal(err)

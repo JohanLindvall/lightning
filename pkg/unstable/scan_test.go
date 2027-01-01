@@ -279,9 +279,9 @@ func scalarSkipValue(data []byte, i int) (int, error) {
 	case '"':
 		return SkipString(data, i)
 	case '{':
-		return skipObject(data, i)
+		return skipContainer(data, i)
 	case '[':
-		return skipArray(data, i)
+		return skipContainer(data, i)
 	case 't':
 		if i+4 <= len(data) && string(data[i:i+4]) == "true" {
 			return i + 4, nil
@@ -301,7 +301,7 @@ func scalarSkipValue(data []byte, i int) (int, error) {
 // TestValueScannerMatchesScalarSkip is the malformed-input half of the
 // contract: the balance is TYPED, so a closer of the kind the innermost
 // container did not open is stepped over rather than counted, exactly as
-// skipObject and skipArray do it through their recursion. Nothing in a
+// skipContainer does it through its recursion. Nothing in a
 // well-formed document exercises that, which is why these inputs are all
 // broken on purpose.
 func TestValueScannerMatchesScalarSkip(t *testing.T) {

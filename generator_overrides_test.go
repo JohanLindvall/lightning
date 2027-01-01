@@ -266,6 +266,66 @@ func main() {
 		want: "true true\n",
 		vet:  true,
 	},
+	{
+		// []any and map[string]any go to the runtime's readers, except where
+		// those would change an outcome: nocopy keys alias the input, and an
+		// arena decoder threads its arena. emptyslice still applies.
+		name: "dynamic_fields_by_directive",
+		schema: `package main
+type Plain struct {
+	S []any "json:\"s\""
+	M map[string]any "json:\"m\""
+	N map[string]any "json:\"n,nocopy\""
+}
+//lightning:emptyslice
+type Empty Plain
+//lightning:arena
+type Arena Plain
+//lightning:compact
+type Compact Plain
+//lightning:destructive
+type Destructive Plain
+type Slice []any
+`,
+		probe: `package main
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+)
+type standard Plain
+func must(err error) { if err != nil { panic(err) } }
+func main() {
+	const doc = "{\"s\":[1,\"a\",[2],{\"b\":null}],\"m\":{\"k\":[true],\"l\":\"v\"},\"n\":{\"q\":1}}"
+	var want standard
+	must(json.Unmarshal([]byte(doc), &want))
+	var p Plain; var e Empty; var a Arena; var c Compact; var d Destructive
+	must(p.UnmarshalJSON([]byte(doc)))
+	must(e.UnmarshalJSON([]byte(doc)))
+	must(a.UnmarshalJSON([]byte(doc)))
+	must(c.UnmarshalJSON([]byte(doc)))
+	must(d.UnmarshalJSON([]byte(doc)))
+	for _, got := range []Plain{p, Plain(e), Plain(a), Plain(c), Plain(d)} {
+		if !reflect.DeepEqual(standard(got), want) { panic(fmt.Sprint(got)) }
+	}
+	src := []byte(doc)
+	must(p.UnmarshalJSON(src))
+	p.N = nil
+	must(p.UnmarshalJSON(src))
+	for i := range src { src[i] = 'z' }
+	if p.M["l"] != "v" { panic("a copied map aliases the input") }
+	for k := range p.N { if k != "z" { panic("nocopy keys were copied") } }
+	var p2 Plain; var e2 Empty
+	must(p2.UnmarshalJSON([]byte("{\"s\":[]}")))
+	must(e2.UnmarshalJSON([]byte("{\"s\":[]}")))
+	var s Slice
+	must(s.UnmarshalJSON([]byte("[1,null]")))
+	fmt.Println(p2.S == nil, e2.S != nil, len(s))
+}
+`,
+		want: "true true 2\n",
+		vet:  true,
+	},
 }, invalidReaderCases()...)
 
 func invalidReaderCases() []genCase {

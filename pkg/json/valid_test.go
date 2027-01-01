@@ -100,7 +100,7 @@ func TestValidDivergesFromStdlib(t *testing.T) {
 		why  string
 		want bool // what Valid says; encoding/json.Valid says the opposite
 	}{
-		{`01`, "leading zero: scanFloat does not check the integer grammar", true},
+		{`01`, "leading zero: ReadFloat64OrNull does not check the integer grammar", true},
 		{`00`, "leading zero", true},
 		{`-01`, "leading zero after sign", true},
 		{`.5`, "empty integer part", true},

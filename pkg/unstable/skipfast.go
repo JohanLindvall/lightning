@@ -4,7 +4,7 @@ import "math/bits"
 
 // SIMD in-string-mask container skip (the sonic-rs skip_container technique),
 // the production fast path SkipValue dispatches container skips to.
-// skipObject/skipArray land on each structural byte with indexStructural and
+// skipContainer land on each structural byte with indexStructural and
 // call SkipString per string; this instead streams 64-byte
 // blocks, computes an in-string mask (prefix-XOR of the real quote positions,
 // simdjson's find_escaped + carry handling), masks the bracket bitmaps to bytes
@@ -30,7 +30,7 @@ import "math/bits"
 // make SkipValue's answer on bad input host-dependent:
 //
 //   - Unbalanced brackets of the *other* type. This loop ignores them entirely;
-//     skipObject/skipArray *descend* into them (skipObject calls skipArray on a
+//     skipContainer *descends* into them (it recurses on a
 //     nested '['), so the scalar path keeps looking for the inner container's
 //     close. Measured: `{"a":[}` + slack gives (7, nil) here and (87,
 //     ErrTruncated) there; `{"a":[}]}` gives 7 vs 9 — accept/reject and the end
@@ -106,11 +106,11 @@ func findEscaped64(backslash uint64, prevEscaped *uint64) uint64 {
 // open, the matching close is '}' for '{' and ']' for '['), returning the index
 // just past the close. It counts only that bracket pair outside strings; a stray
 // bracket of the other type is ignored rather than descended into, which is one
-// of the two documented divergences from skipObject/skipArray above. A
+// of the two documented divergences from skipContainer above. A
 // truncated container returns ErrTruncated. Depth is an int, not recursion, so
 // arbitrarily deep input is safe here (and, unlike the scalar path, accepted)
 // — except on a machine without the SIMD maskBlock, where the !fastSkipAvail
-// arm hands the value straight to skipObject/skipArray and their bound applies.
+// arm hands the value straight to skipContainer and their bound applies.
 func skipContainerFast(data []byte, i int, open byte) (int, error) {
 	// useSkipBlocks is tested FIRST, and it implies fastSkipAvail on every
 	// architecture that defines both (amd64: useAVX2 plus three feature belts,
@@ -151,10 +151,7 @@ func skipContainerFast(data []byte, i int, open byte) (int, error) {
 		// used to sit in SkipValue's arms; it moved here so that SkipObject can
 		// be a single call and inline into a walker that has already seen the
 		// brace.
-		if open == '{' {
-			return skipObject(data, i)
-		}
-		return skipArray(data, i)
+		return skipContainer(data, i)
 	}
 	return skipContainerBlocks(data, pos, open, 1, 0, 0)
 }

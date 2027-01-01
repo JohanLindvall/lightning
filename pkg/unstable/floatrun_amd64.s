@@ -1598,7 +1598,7 @@ pstop:
 //
 // parseFloatPointsVBMI for CPUs with AVX2 and no AVX-512 VBMI — the whole of
 // Intel's client line since Alder Lake, and AMD before Zen 4 — whose rings
-// otherwise went point by point through DecodeFloat64Array and scanFloat, the
+// otherwise went point by point through DecodeFloat64Array and ReadFloat64OrNull, the
 // kernel having no conversion for a 16- or 17-digit coordinate. The contract,
 // the walk and the labels are the VBMI walk's; what differs is the window's
 // classification (CLASSIFY over two ymm halves, and the point's ']' found with

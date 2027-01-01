@@ -3,11 +3,12 @@ package unstable
 import (
 	"math"
 	"math/rand"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestScanFloatFastMatchesSlow pins scanFloat's straight-line fast path to the
+// TestScanFloatFastMatchesSlow pins ReadFloat64OrNull's straight-line fast path to the
 // loop form it fronts: every token shape, at every position in a padded buffer
 // (so both the wide-load path and the near-end-of-buffer fallback are hit), must
 // return the same (value bits, end, fast, ok).
@@ -63,10 +64,14 @@ func TestScanFloatFastMatchesSlow(t *testing.T) {
 			for _, lead := range []string{"", "[", "[1,"} {
 				buf := []byte(lead + tok + strings.Repeat("]", pad))
 				i := len(lead)
-				f1, e1, fast1, ok1 := scanFloat(buf, i)
-				f2, e2, fast2, ok2 := scanFloatSlow(buf, i)
-				if math.Float64bits(f1) != math.Float64bits(f2) || e1 != e2 || fast1 != fast2 || ok1 != ok2 {
-					t.Fatalf("scanFloat(%q@%d) = (%v,%d,%v,%v); slow = (%v,%d,%v,%v)", buf, i, f1, e1, fast1, ok1, f2, e2, fast2, ok2)
+				f1, e1, err1 := ReadFloat64OrNull(buf, i)
+				f2, e2, err2 := readFloatSlow(buf, i)
+				if math.Float64bits(f1) != math.Float64bits(f2) || e1 != e2 || err1 != err2 {
+					t.Fatalf("ReadFloat64OrNull(%q@%d) = (%v,%d,%v); slow = (%v,%d,%v)", buf, i, f1, e1, err1, f2, e2, err2)
+				}
+				// The value is strconv's, whichever path it took.
+				if f, err := strconv.ParseFloat(string(buf[i:e1]), 64); err1 == nil && (err != nil || math.Float64bits(f) != math.Float64bits(f1)) {
+					t.Fatalf("ReadFloat64OrNull(%q@%d) = %v; strconv = %v, %v", buf, i, f1, f, err)
 				}
 			}
 		}
@@ -104,7 +109,7 @@ var scanFloatShapes = []struct{ name, toks string }{
 	{"array", "7557.557,-1.77897877,-464917.9940213,255592.74,876703.034,-0.7246173,-0.811223,-0.788,33.35,-4254.63849591,-8174.61666,-0.527,0.989514,-97.4493,-987747.2973981,412901.86656922,-0.00039,-82.7888,952582.53361895,-0.22369"},
 }
 
-// BenchmarkScanFloatShapes measures scanFloat's fast path per twenty tokens of
+// BenchmarkScanFloatShapes measures ReadFloat64OrNull's fast path per twenty tokens of
 // each shape, and BenchmarkScanFloatSlowShapes the loop form on the same
 // tokens; the pair is what sized the 2026-09 Zen 4 fast-path work (see
 // AGENTS.md), where the fast path had been slower than the loop on "slow".
@@ -114,7 +119,7 @@ func BenchmarkScanFloatShapes(b *testing.B) {
 		b.Run(sh.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				for _, buf := range bufs {
-					scanFloat(buf, 0)
+					_, _, _ = ReadFloat64OrNull(buf, 0)
 				}
 			}
 		})
@@ -127,7 +132,7 @@ func BenchmarkScanFloatSlowShapes(b *testing.B) {
 		b.Run(sh.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				for _, buf := range bufs {
-					scanFloatSlow(buf, 0)
+					_, _, _ = readFloatSlow(buf, 0)
 				}
 			}
 		})

@@ -215,7 +215,8 @@ func ParseFloat(b []byte) (float64, error) {
 // verbatim — invalid UTF-8 included, where encoding/json coerces it to U+FFFD.
 // Only an unpaired \u surrogate escape is normalized to U+FFFD, as it is there.
 func DecodeAny(data []byte) (any, error) {
-	return decodeAny(data, false, false)
+	v, end, err := unstable.DecodeValue(data, unstable.SkipWS(data, 0))
+	return wholeValue(data, v, end, err)
 }
 
 // DecodeAnyCompact is DecodeAny for compact JSON — input with no whitespace
@@ -224,38 +225,27 @@ func DecodeAny(data []byte) (any, error) {
 // still tolerated). On such input it behaves identically to DecodeAny but faster;
 // given input that does contain inter-token whitespace it may report an error.
 func DecodeAnyCompact(data []byte) (any, error) {
-	return decodeAny(data, true, false)
+	v, end, err := unstable.DecodeValueCompact(data, unstable.SkipWS(data, 0))
+	return wholeValue(data, v, end, err)
 }
 
 // DecodeAnyNumber is DecodeAny with every number held as a json.Number —
 // encoding/json's UseNumber — so a decimal survives exactly and an integer
 // past 2^53 is not rounded; DecodeAnyNumberCompact is its compact form.
 func DecodeAnyNumber(data []byte) (any, error) {
-	return decodeAny(data, false, true)
+	v, end, err := unstable.DecodeValueNumber(data, unstable.SkipWS(data, 0))
+	return wholeValue(data, v, end, err)
 }
 
 // DecodeAnyNumberCompact is DecodeAnyNumber for compact JSON.
 func DecodeAnyNumberCompact(data []byte) (any, error) {
-	return decodeAny(data, true, true)
+	v, end, err := unstable.DecodeValueNumberCompact(data, unstable.SkipWS(data, 0))
+	return wholeValue(data, v, end, err)
 }
 
-func decodeAny(data []byte, compact, number bool) (any, error) {
-	i := unstable.SkipWS(data, 0)
-	var (
-		v   any
-		end int
-		err error
-	)
-	switch {
-	case compact && number:
-		v, end, err = unstable.DecodeValueNumberCompact(data, i)
-	case number:
-		v, end, err = unstable.DecodeValueNumber(data, i)
-	case compact:
-		v, end, err = unstable.DecodeValueCompact(data, i)
-	default:
-		v, end, err = unstable.DecodeValue(data, i)
-	}
+// wholeValue returns v, decoded from data up to end, if nothing but whitespace
+// follows it.
+func wholeValue(data []byte, v any, end int, err error) (any, error) {
 	if err != nil {
 		return nil, err
 	}

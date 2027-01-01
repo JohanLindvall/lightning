@@ -1,10 +1,5 @@
 package unstable
 
-import (
-	"encoding/json"
-	"strconv"
-)
-
 // An empty array has no mutable backing. Reusing its boxed slice header avoids
 // a heap allocation per [] while preserving a non-nil []any with zero capacity;
 // appending to a returned slice always allocates its own backing.
@@ -14,7 +9,7 @@ var emptyAnyArray any = []any{}
 // representation (nil, bool, float64, string, []any, map[string]any).
 //
 // It reads through this package's readers, so it inherits their accept set
-// rather than the JSON grammar's: numbers take scanFloat's superset (a leading
+// rather than the JSON grammar's: numbers take ReadFloat64OrNull's superset (a leading
 // '+', leading zeros, an empty integer part or fraction — DecodeValue("+5") is
 // float64(5), and so is the element of "[+5]"; see ParseFloat for the full
 // list), and strings come back with their bytes verbatim, invalid UTF-8
@@ -22,7 +17,7 @@ var emptyAnyArray any = []any{}
 // leniencies are shared with Valid, which is what lets Valid promise it accepts
 // exactly what this does.
 func DecodeValue(data []byte, i int) (any, int, error) {
-	return decodeValue(data, i, false, false, 0)
+	return decodeValue(nil, data, i, false, false, 0)
 }
 
 // DecodeValueNumber is DecodeValue with every JSON number decoded as a
@@ -31,12 +26,12 @@ func DecodeValue(data []byte, i int) (any, int, error) {
 // The literal is checked by the same scan the float path uses; nothing else
 // changes.
 func DecodeValueNumber(data []byte, i int) (any, int, error) {
-	return decodeValue(data, i, false, true, 0)
+	return decodeValue(nil, data, i, false, true, 0)
 }
 
 // DecodeValueNumberCompact is DecodeValueNumber for compact input.
 func DecodeValueNumberCompact(data []byte, i int) (any, int, error) {
-	return decodeValue(data, i, true, true, 0)
+	return decodeValue(nil, data, i, true, true, 0)
 }
 
 // DecodeValueCompact is DecodeValue for compact JSON — input with no whitespace
@@ -46,15 +41,34 @@ func DecodeValueNumberCompact(data []byte, i int) (any, int, error) {
 // identically to DecodeValue but faster; given inter-token whitespace it may
 // report an error.
 func DecodeValueCompact(data []byte, i int) (any, int, error) {
-	return decodeValue(data, i, true, false, 0)
+	return decodeValue(nil, data, i, true, false, 0)
+}
+
+// decodeAnyRoot decodes the outermost container, at data[i], with an anyState
+// from the pool. An empty one needs none, and documents are full of them.
+func decodeAnyRoot(data []byte, i int, compact, number bool) (any, int, error) {
+	if j := i + 1; uint(j) < uint(len(data)) {
+		switch {
+		case data[i] == '[' && data[j] == ']':
+			return emptyAnyArray, i + 2, nil
+		case data[i] == '{' && data[j] == '}':
+			return map[string]any{}, i + 2, nil
+		}
+	}
+	d := anyStatePool.Get().(*anyState)
+	v, end, err := decodeValue(d, data, i, compact, number, 0)
+	d.release()
+	return v, end, err
 }
 
 // decodeValue decodes the value at data[i]. depth is the number of enclosing
 // objects/arrays; the two container cases pass depth+1 and refuse to descend past
 // MaxDepth, which is what keeps a deeply nested document from exhausting the
 // stack (see MaxDepth). Only container entry pays for the bound — one compare per
-// '{' or '[', nothing on the scalar paths.
-func decodeValue(data []byte, i int, compact, number bool, depth int) (any, int, error) {
+// '{' or '[', nothing on the scalar paths. d is nil for the outermost value: a
+// scalar there — a generated map[string]any decoder asks for one at a time — is
+// boxed the ordinary way, and a container fetches a state (decodeAnyRoot).
+func decodeValue(d *anyState, data []byte, i int, compact, number bool, depth int) (any, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return nil, i, ErrTruncated
 	}
@@ -73,14 +87,20 @@ func decodeValue(data []byte, i int, compact, number bool, depth int) (any, int,
 			return "", len(data), ErrTruncated
 		}
 		if data[e] == '"' {
-			return string(data[i+1 : e]), e + 1, nil
+			return d.boxString(data[i+1:e], stringType), e + 1, nil
 		}
 		s, end, err := decodeStringEscaped(data, i+1, e)
 		return s, end, err
 	case '{':
-		return decodeAnyObject(data, i, compact, number, depth+1)
+		if d == nil {
+			return decodeAnyRoot(data, i, compact, number)
+		}
+		return decodeAnyObject(d, data, i, compact, number, depth+1)
 	case '[':
-		return decodeAnyArray(data, i, compact, number, depth+1)
+		if d == nil {
+			return decodeAnyRoot(data, i, compact, number)
+		}
+		return decodeAnyArray(d, data, i, compact, number, depth+1)
 	case 't', 'f':
 		b, end, err := ReadBoolOrNull(data, i)
 		return b, end, err
@@ -88,40 +108,29 @@ func decodeValue(data []byte, i int, compact, number bool, depth int) (any, int,
 		end, err := ExpectNull(data, i)
 		return nil, end, err
 	default:
-		// The number path calls scanFloat directly rather than through
-		// ReadFloat64OrNull: that reader is not inlinable, so going through it
-		// cost two frames per number (ReadFloat64OrNull → scanFloat) plus
-		// re-checks of the truncation and 'n' cases this switch already
-		// excludes — the same mechanism as the batched array readers. The
-		// strconv fallback mirrors ReadFloat64OrNull byte for byte (see there
-		// for why scanFloat may decline).
-		f, end, fast, ok := scanFloat(data, i)
-		if !ok {
-			return nil, end, ErrBadNumber
+		f, end, err := ReadFloat64OrNull(data, i)
+		if err != nil {
+			return nil, end, err
 		}
 		if number {
 			// The literal itself, copied: a json.Number is a string, and the
 			// value outlives the buffer it was scanned from.
-			return json.Number(data[i:end]), end, nil
+			return d.boxString(data[i:end], numberType), end, nil
 		}
-		if !fast {
-			f2, perr := strconv.ParseFloat(unsafeStr(data[i:end]), 64)
-			if perr != nil {
-				return nil, end, ErrBadNumber
-			}
-			f = f2
-		}
-		return f, end, nil
+		return d.boxFloat(f), end, nil
 	}
 }
 
-func decodeAnyObject(data []byte, i int, compact, number bool, depth int) (any, int, error) {
+// decodeAnyObject decodes the object at data[i]. At depth 0, which only
+// decodeAnyMap passes, it leaves the members on d.members for the caller to
+// move into a map of its own.
+func decodeAnyObject(d *anyState, data []byte, i int, compact, number bool, depth int) (any, int, error) {
 	if depth > MaxDepth {
 		return nil, i, ErrMaxDepth
 	}
 	// data[i] == '{'
 	i++
-	m := map[string]any{}
+	base := len(d.members)
 	// The loop top is reached only after '{' or after a comma, and a '}' after
 	// a member returns from the post-value check below — so '}' here on a
 	// non-first iteration is a trailing comma ({"a":1,}), rejected as
@@ -134,7 +143,10 @@ func decodeAnyObject(data []byte, i int, compact, number bool, depth int) (any, 
 		}
 		if data[i] == '}' {
 			if first {
-				return m, i + 1, nil
+				if depth == 0 {
+					return nil, i + 1, nil
+				}
+				return map[string]any{}, i + 1, nil
 			}
 			return nil, i, ErrInvalidJSON
 		}
@@ -151,7 +163,7 @@ func decodeAnyObject(data []byte, i int, compact, number bool, depth int) (any, 
 		ni := -1
 		if data[i] == '"' {
 			if e := indexCloseOrEscapeAt(data, i+1); uint(e) < uint(len(data)) && data[e] == '"' {
-				key = string(data[i+1 : e])
+				key = d.internKey(data, i+1, e)
 				ni = e + 1
 			}
 		}
@@ -171,16 +183,26 @@ func decodeAnyObject(data []byte, i int, compact, number bool, depth int) (any, 
 			return nil, i, ErrExpectColon
 		}
 		i = SkipWSCompact(data, i+1, compact)
-		val, end, err := decodeValue(data, i, compact, number, depth)
+		val, end, err := decodeValue(d, data, i, compact, number, depth)
 		if err != nil {
 			return nil, end, err
 		}
-		m[key] = val
+		d.members = append(d.members, anyMember{key, val})
 		i = SkipWSCompact(data, end, compact)
 		if uint(i) >= uint(len(data)) {
 			return nil, i, ErrTruncated
 		}
 		if data[i] == '}' {
+			if depth == 0 {
+				return nil, i + 1, nil
+			}
+			ms := d.members[base:]
+			d.maxMembers = max(d.maxMembers, len(d.members))
+			m := make(map[string]any, len(ms))
+			for k := range ms {
+				m[ms[k].key] = ms[k].val
+			}
+			d.members = d.members[:base]
 			return m, i + 1, nil
 		}
 		if data[i] != ',' {
@@ -190,7 +212,10 @@ func decodeAnyObject(data []byte, i int, compact, number bool, depth int) (any, 
 	}
 }
 
-func decodeAnyArray(data []byte, i int, compact, number bool, depth int) (any, int, error) {
+// decodeAnyArray decodes the array at data[i]. At depth 0, which only
+// decodeAnySlice passes, it leaves the elements on d.vals for the caller to
+// move into a slice of its own.
+func decodeAnyArray(d *anyState, data []byte, i int, compact, number bool, depth int) (any, int, error) {
 	if depth > MaxDepth {
 		return nil, i, ErrMaxDepth
 	}
@@ -202,38 +227,42 @@ func decodeAnyArray(data []byte, i int, compact, number bool, depth int) (any, i
 	if data[i] == ']' {
 		return emptyAnyArray, i + 1, nil
 	}
-	// Buffer the first few elements on the stack so short arrays get an exact
-	// backing instead of retaining the 16-element growth hint. Keep this buffer
-	// separate from a: returning a slice of it would move the buffer to the heap,
-	// adding an allocation even to long arrays.
-	var small [16]any
-	var a []any
-	nsmall := 0
+	base := len(d.vals)
+	// As in decodeFloat64Slice, run counts down to off on unproductive kernel
+	// calls. The element a productive one stopped at is the scalar code's.
+	run := 1
+	if number || !useFloatRun {
+		run = 0
+	}
 	for {
-		val, end, err := decodeValue(data, i, compact, number, depth)
+		if run != 0 && (data[i]-'0' <= 9 || data[i] == '-') && uint(i)+80 <= uint(len(data)) {
+			p, closed := d.floatRun(data, i)
+			if closed {
+				return d.closeArray(base, depth), p + 1, nil
+			}
+			if p != i {
+				i, run = SkipWS(data, p), 2
+				if uint(i) >= uint(len(data)) {
+					return nil, i, ErrTruncated
+				}
+				if data[i] == ']' {
+					return nil, i, ErrInvalidJSON // trailing comma
+				}
+			} else {
+				run--
+			}
+		}
+		val, end, err := decodeValue(d, data, i, compact, number, depth)
 		if err != nil {
 			return nil, end, err
 		}
-		if len(a) != 0 {
-			a = append(a, val)
-		} else if nsmall < len(small) {
-			small[nsmall] = val
-			nsmall++
-		} else {
-			a = make([]any, len(small)+1, 2*len(small))
-			copy(a, small[:])
-			a[len(small)] = val
-		}
+		d.vals = append(d.vals, val)
 		i = SkipWSCompact(data, end, compact)
 		if uint(i) >= uint(len(data)) {
 			return nil, i, ErrTruncated
 		}
 		if data[i] == ']' {
-			if len(a) == 0 {
-				a = make([]any, nsmall)
-				copy(a, small[:nsmall])
-			}
-			return a, i + 1, nil
+			return d.closeArray(base, depth), i + 1, nil
 		}
 		if data[i] != ',' {
 			return nil, i, ErrInvalidJSON

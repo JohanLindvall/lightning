@@ -20,7 +20,7 @@ func TestDecodeFloat64Slice(t *testing.T) {
 		{`[null,1,null]`, []float64{0, 1, 0}},
 		{`[0.0006988752666567719,-65.613616999999977]`, []float64{0.0006988752666567719, -65.613616999999977}},
 		{`[1e308,2.2250738585072014e-308]`, []float64{1e308, 2.2250738585072014e-308}},
-		// 20+ significant digits: scanFloat declines, strconv fallback path
+		// 20+ significant digits: ReadFloat64OrNull declines, strconv fallback path
 		{`[3.141592653589793238462643]`, []float64{3.141592653589793238462643}},
 		{`null`, nil},
 	}

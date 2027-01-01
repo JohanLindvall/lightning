@@ -3,6 +3,7 @@ package unstable
 import (
 	"bytes"
 	"encoding/base64"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
@@ -49,8 +50,8 @@ func UnescapeString(in []byte) (string, error) {
 	}
 	// The scan is written out rather than calling UnescapeStringScan: the call
 	// is a frame on every body too long for the word tests, which measured ten
-	// instructions on a 128-byte one. Same reason ParseInt spells ParseUint's
-	// body rather than calling it.
+	// instructions on a 128-byte one. UnescapeStringInto
+	// repeats this body: reached through it, a clean body costs 1 ns on 2.5.
 	k := bytes.IndexByte(in, '\\')
 	if k < 0 {
 		return unsafeStr(in), nil
@@ -515,37 +516,11 @@ func NoBackslash4(b []byte) bool {
 // UnescapeStringCopy is UnescapeString for a result that OUTLIVES its input:
 // the returned string is always the caller's own, never a window onto in. See
 // the wrapper in pkg/json for why that matters. With no escapes it is one
-// copy; with them it is the same fresh allocation UnescapeString makes, and
-// the escape's position is carried into the decode rather than scanned for
-// twice.
+// copy; with them it is the same fresh allocation UnescapeString makes.
 func UnescapeStringCopy(in []byte) (string, error) {
-	n := len(in)
-	// The word tests above, for the lengths they decide; longer input, and
-	// input with an escape, takes the vectorized scan.
-	if uint(n) < 33 {
-		switch {
-		case n < 4:
-			if n == 0 || (in[0] != '\\' && (n == 1 || (in[1] != '\\' && (n == 2 || in[2] != '\\')))) {
-				return string(in), nil
-			}
-		case n <= 8:
-			if NoBackslash4(in) {
-				return string(in), nil
-			}
-		case n <= 16:
-			if NoBackslash8(in) {
-				return string(in), nil
-			}
-		default:
-			if NoBackslash8(in) && NoBackslash16(in) {
-				return string(in), nil
-			}
-		}
+	s, err := UnescapeString(in)
+	if len(s) > 0 && unsafe.StringData(s) == unsafe.SliceData(in) {
+		s = strings.Clone(s)
 	}
-	k := bytes.IndexByte(in, '\\')
-	if k < 0 {
-		return string(in), nil
-	}
-	s, _, err := decodeEscaped(make([]byte, 0, len(in)), in, 0, k, false)
 	return s, err
 }

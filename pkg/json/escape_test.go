@@ -351,3 +351,17 @@ func BenchmarkEscapeStringInto(b *testing.B) {
 		})
 	}
 }
+
+// The clean prefix and the escaped tail must reach a fresh Builder in one
+// allocation, not one each.
+func TestEscapeStringGrowsBuilderOnce(t *testing.T) {
+	for _, in := range []string{"a clean prefix then \"quotes\"", "caf\u00e9 then \"quotes\"", "a clean prefix then \xff"} {
+		s := []byte(in)
+		if n := testing.AllocsPerRun(100, func() {
+			var b strings.Builder
+			EscapeString(s, &b)
+		}); n != 1 {
+			t.Errorf("EscapeString(%q): %v allocations, want 1", in, n)
+		}
+	}
+}

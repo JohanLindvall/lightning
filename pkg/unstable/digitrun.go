@@ -25,7 +25,7 @@ func digitRun(data []byte, i int) (uint64, int) {
 		k := bits.TrailingZeros64(m) >> 3
 		// k can be 0 here: the word after a full one may start with the byte
 		// that ends the run. The shift is then 64, which Go defines as 0, so the
-		// fold adds nothing; do NOT mask the shift count as scanFloat does (it
+		// fold adds nothing; do NOT mask the shift count as ReadFloat64OrNull does (it
 		// excludes k == 0 first), that folds eight lanes of whatever follows.
 		return n*pow10u64[k] + parse8Digits(d<<(uint(8-k)*8)), i + k
 	}

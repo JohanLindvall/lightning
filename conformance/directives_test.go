@@ -59,7 +59,7 @@ const compactSample = `{"n":{"name":"a","vals":["x","y"],"m":{"k":1},"a":["p","q
 //     fails.
 //   - If the compact and plain decoders for the shared CompactShared type
 //     collapse onto one another — the memo key at each emitter is
-//     g.prefix + g.cmark() + kind, and losing either component merges them —
+//     g.prefix + g.csuf() + kind, and losing either component merges them —
 //     then one root inherits the other's semantics: whichever variant is
 //     generated first wins, so either CompactDoc accepts whitespace inside the
 //     shared type or CompactPlain rejects it. One of the two halves fails in
