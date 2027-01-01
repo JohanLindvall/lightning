@@ -88,14 +88,7 @@ for `nocopy`, `strict`, `emptyslice`, `lax`, and other options.
 
 ## Use the toolkit without generation
 
-Import `github.com/JohanLindvall/lightning/pkg/json` to work directly with bytes.
-Install it in your module:
-
-```sh
-go get github.com/JohanLindvall/lightning/pkg/json@latest
-```
-
-This standalone example looks up a nested string:
+Import `github.com/JohanLindvall/lightning/pkg/json` to work directly with bytes:
 
 ```go
 package main
@@ -128,48 +121,6 @@ input. `Valid` follows Lightning's documented grammar; it is not a substitute fo
 
 ## Documentation
 
-<!-- Stable fragment links lead to the detailed guides below. -->
-<a id="features"></a>
-<a id="api-at-a-glance"></a>
-<a id="the-generator"></a>
-<a id="the-toolkit--pkgjson"></a>
-<a id="installation"></a>
-<a id="how-it-works"></a>
-<a id="supported-types"></a>
-<a id="reusing-a-decode-target"></a>
-<a id="differences-from-encodingjson"></a>
-<a id="root-types"></a>
-<a id="declarations-that-get-no-method"></a>
-<a id="the-nocopy-tag-option"></a>
-<a id="the-lightningdestructive-directive"></a>
-<a id="alternate-field-names"></a>
-<a id="the-lax-tag-option"></a>
-<a id="the-unwrap-tag-option"></a>
-<a id="the-number-tag-option"></a>
-<a id="the-reader-tag-option"></a>
-<a id="comment-directives"></a>
-<a id="lightningemptyslice"></a>
-<a id="lightningstrict"></a>
-<a id="lightningcompact"></a>
-<a id="lightningnocopy"></a>
-<a id="lightningarena"></a>
-<a id="generated-function-names"></a>
-<a id="key-lookups"></a>
-<a id="streaming"></a>
-<a id="decoding-into-any"></a>
-<a id="checking-validity"></a>
-<a id="errors"></a>
-<a id="string-escaping-and-unescaping"></a>
-<a id="number-parsing"></a>
-<a id="stripping-default-fields"></a>
-<a id="setting-a-value"></a>
-<a id="checked-edits"></a>
-<a id="simd-scanning"></a>
-<a id="cpu-requirements"></a>
-<a id="layout"></a>
-<a id="limits-and-untrusted-input"></a>
-<a id="credits"></a>
-
 | I want to… | Start here |
 |---|---|
 | Generate a decoder or reuse a target | [Generator guide](docs/generator.md) |
@@ -183,29 +134,20 @@ input. `Valid` follows Lightning's documented grammar; it is not a substitute fo
 
 ## Benchmarks
 
-The comparison suite covers real-world documents and synthetic workloads, with
-generated decoders, `DecodeAny`, `encoding/json`, easyjson, sonic, goccy/go-json,
-and json/v2. It reports latency, bytes allocated, and allocation counts.
+Compared against `encoding/json`, easyjson, sonic, goccy/go-json, and json/v2:
 
 | Architecture | Decoder comparisons | Toolkit and runtime benchmarks |
 |---|---|---|
 | amd64 | [Results](bench/results_amd64.md) | [Results](bench/pkg_results_amd64.md) |
 | arm64 | [Results](bench/results_arm64.md) | [Results](bench/pkg_results_arm64.md) |
 
-These are single-run CI snapshots, not a guarantee for your workload. Check the
-CPU and toolchain headers, compare same-run ratios, and measure your own data.
-The [performance guide](docs/performance.md) explains how to reproduce the suite.
+These are single-run CI snapshots: compare ratios within a run, and measure your
+own data. The [performance guide](docs/performance.md) explains how to run the suite.
 
 ## Help and contributing
 
-Questions, bug reports, documentation fixes, tests, and performance work are
-welcome. [Open an issue](https://github.com/JohanLindvall/lightning/issues/new/choose)
-with a small example, or follow [CONTRIBUTING.md](CONTRIBUTING.md) to run the project
-and prepare a pull request. You can try the
-[runnable examples](https://pkg.go.dev/github.com/JohanLindvall/lightning/example)
-without installing anything.
-
-If Lightning helps your project, a star helps other Go developers discover it.
+[Open an issue](https://github.com/JohanLindvall/lightning/issues/new/choose) with a
+small example, or follow [CONTRIBUTING.md](CONTRIBUTING.md) to prepare a pull request.
 
 ## License
 
