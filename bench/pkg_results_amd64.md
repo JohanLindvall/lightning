@@ -1,8 +1,8 @@
 # lightning main-module benchmarks
 
-- generated 2026-10-13T08:06:35Z
-- go version go1.26.8 linux/amd64
-- cpu: INTEL(R) XEON(R) PLATINUM 8573C (4 cores)
+- generated 2027-01-01T13:41:53Z
+- go version go1.26.12 linux/amd64
+- cpu: AMD EPYC 7763 64-Core Processor (4 cores)
 
 The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstable`, …), as opposed to the competitor-comparison suite in `bench/` (see `results_<arch>.md`). One table per benchmark; lower ns/op is better; throughput (MB/s) and allocations are reported by `-benchmem`.
 
@@ -12,7 +12,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 154.6 | — | 0 | 0 |
+| — | 197.5 | — | 0 | 0 |
 
 ## EscapeString
 
@@ -20,19 +20,19 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short_clean | 23.6 | 678.77 MB/s | 16 | 1 |
-| sentence_clean | 35.8 | 1227.76 MB/s | 48 | 1 |
-| url_clean | 34.0 | 1530.07 MB/s | 64 | 1 |
-| log_line_clean | 93.4 | 3598.32 MB/s | 352 | 1 |
-| path_with_backslash | 102.6 | 360.73 MB/s | 56 | 2 |
-| json_in_json | 148.8 | 282.17 MB/s | 72 | 2 |
-| prose_with_quotes | 85.1 | 446.44 MB/s | 64 | 2 |
-| control_bytes | 100.5 | 238.73 MB/s | 56 | 2 |
-| mostly_clean_one_quote | 102.3 | 2981.08 MB/s | 320 | 1 |
-| unicode_clean | 257.0 | 918.18 MB/s | 240 | 1 |
-| unicode_with_quotes | 156.1 | 403.52 MB/s | 88 | 2 |
-| invalid_utf8_one_byte | 114.5 | 2664.11 MB/s | 320 | 1 |
-| invalid_utf8_dense | 641.1 | 187.19 MB/s | 456 | 3 |
+| short_clean | 32.2 | 496.12 MB/s | 16 | 1 |
+| sentence_clean | 43.8 | 1004.25 MB/s | 48 | 1 |
+| url_clean | 41.3 | 1259.04 MB/s | 64 | 1 |
+| log_line_clean | 91.5 | 3671.34 MB/s | 352 | 1 |
+| path_with_backslash | 113.4 | 326.16 MB/s | 48 | 1 |
+| json_in_json | 157.9 | 266.01 MB/s | 64 | 1 |
+| prose_with_quotes | 85.0 | 446.95 MB/s | 48 | 1 |
+| control_bytes | 111.9 | 214.44 MB/s | 48 | 1 |
+| mostly_clean_one_quote | 102.9 | 2963.52 MB/s | 320 | 1 |
+| unicode_clean | 287.0 | 822.40 MB/s | 240 | 1 |
+| unicode_with_quotes | 150.5 | 418.69 MB/s | 80 | 1 |
+| invalid_utf8_one_byte | 123.9 | 2462.61 MB/s | 320 | 1 |
+| invalid_utf8_dense | 650.7 | 184.43 MB/s | 448 | 2 |
 
 ## EscapeStringInto
 
@@ -40,19 +40,19 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short_clean | 8.4 | 1896.30 MB/s | 0 | 0 |
-| sentence_clean | 16.2 | 2715.34 MB/s | 0 | 0 |
-| url_clean | 16.2 | 3214.82 MB/s | 0 | 0 |
-| log_line_clean | 24.4 | 13781.73 MB/s | 0 | 0 |
-| path_with_backslash | 55.5 | 666.27 MB/s | 0 | 0 |
-| json_in_json | 86.5 | 485.37 MB/s | 0 | 0 |
-| prose_with_quotes | 35.3 | 1075.41 MB/s | 0 | 0 |
-| control_bytes | 51.1 | 469.22 MB/s | 0 | 0 |
-| mostly_clean_one_quote | 27.4 | 11147.74 MB/s | 0 | 0 |
-| unicode_clean | 211.3 | 1116.89 MB/s | 0 | 0 |
-| unicode_with_quotes | 90.9 | 693.08 MB/s | 0 | 0 |
-| invalid_utf8_one_byte | 45.4 | 6713.53 MB/s | 0 | 0 |
-| invalid_utf8_dense | 493.5 | 243.18 MB/s | 0 | 0 |
+| short_clean | 11.2 | 1425.41 MB/s | 0 | 0 |
+| sentence_clean | 20.9 | 2103.35 MB/s | 0 | 0 |
+| url_clean | 20.2 | 2568.40 MB/s | 0 | 0 |
+| log_line_clean | 28.5 | 11795.67 MB/s | 0 | 0 |
+| path_with_backslash | 70.3 | 525.96 MB/s | 0 | 0 |
+| json_in_json | 112.6 | 373.15 MB/s | 0 | 0 |
+| prose_with_quotes | 44.9 | 845.56 MB/s | 0 | 0 |
+| control_bytes | 67.8 | 354.15 MB/s | 0 | 0 |
+| mostly_clean_one_quote | 33.7 | 9045.66 MB/s | 0 | 0 |
+| unicode_clean | 233.3 | 1011.62 MB/s | 0 | 0 |
+| unicode_with_quotes | 100.0 | 629.95 MB/s | 0 | 0 |
+| invalid_utf8_one_byte | 52.9 | 5768.29 MB/s | 0 | 0 |
+| invalid_utf8_dense | 530.3 | 226.31 MB/s | 0 | 0 |
 
 ## ValidEscapedStrings
 
@@ -60,18 +60,18 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| clean/value | 37.8 | 23771.22 MB/s | 0 | 0 |
-| clean/key | 43.0 | 21059.73 MB/s | 0 | 0 |
-| single/value | 331.0 | 1552.64 MB/s | 0 | 0 |
-| single/key | 378.4 | 1376.80 MB/s | 0 | 0 |
-| unicode/value | 315.9 | 2437.25 MB/s | 0 | 0 |
-| unicode/key | 324.5 | 2394.76 MB/s | 0 | 0 |
-| surrogates/value | 315.7 | 2438.81 MB/s | 0 | 0 |
-| surrogates/key | 326.2 | 2382.28 MB/s | 0 | 0 |
-| mixed/value | 378.8 | 1948.46 MB/s | 0 | 0 |
-| mixed/key | 387.5 | 1922.74 MB/s | 0 | 0 |
-| sparse/value | 45.6 | 19798.04 MB/s | 0 | 0 |
-| sparse/key | 51.3 | 17730.95 MB/s | 0 | 0 |
+| clean/value | 42.8 | 21002.62 MB/s | 0 | 0 |
+| clean/key | 47.8 | 18935.79 MB/s | 0 | 0 |
+| single/value | 432.7 | 1187.78 MB/s | 0 | 0 |
+| single/key | 437.9 | 1189.72 MB/s | 0 | 0 |
+| unicode/value | 396.8 | 1940.71 MB/s | 0 | 0 |
+| unicode/key | 402.4 | 1930.92 MB/s | 0 | 0 |
+| surrogates/value | 396.7 | 1941.26 MB/s | 0 | 0 |
+| surrogates/key | 401.0 | 1937.58 MB/s | 0 | 0 |
+| mixed/value | 490.9 | 1503.44 MB/s | 0 | 0 |
+| mixed/key | 488.2 | 1526.08 MB/s | 0 | 0 |
+| sparse/value | 50.9 | 17734.63 MB/s | 0 | 0 |
+| sparse/key | 57.0 | 15961.86 MB/s | 0 | 0 |
 
 ## DecodeAnyEscapedStrings
 
@@ -79,12 +79,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| clean | 213.5 | 4205.81 MB/s | 912 | 2 |
-| single | 731.0 | 703.13 MB/s | 357 | 1 |
-| unicode | 769.8 | 1000.32 MB/s | 1040 | 2 |
-| surrogates | 704.0 | 1093.72 MB/s | 528 | 1 |
-| mixed | 804.4 | 917.51 MB/s | 1040 | 2 |
-| sparse | 282.2 | 3199.36 MB/s | 1040 | 2 |
+| clean | 212.9 | 4218.30 MB/s | 912 | 2 |
+| single | 914.0 | 562.37 MB/s | 357 | 1 |
+| unicode | 1051.0 | 732.41 MB/s | 1040 | 2 |
+| surrogates | 962.0 | 800.44 MB/s | 528 | 1 |
+| mixed | 1076.0 | 686.09 MB/s | 1040 | 2 |
+| sparse | 285.4 | 3164.32 MB/s | 1040 | 2 |
 
 ## GetManyPretty
 
@@ -92,7 +92,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1519.0 | 6610.84 MB/s | 0 | 0 |
+| — | 1970.0 | 5095.87 MB/s | 0 | 0 |
 
 ## GetPretty
 
@@ -100,7 +100,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1381.0 | 7268.85 MB/s | 0 | 0 |
+| — | 1991.0 | 5043.39 MB/s | 0 | 0 |
 
 ## ObjectEachPretty
 
@@ -108,7 +108,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1340.0 | 7493.32 MB/s | 0 | 0 |
+| — | 1927.0 | 5210.28 MB/s | 0 | 0 |
 
 ## StripDefaultsPretty
 
@@ -116,7 +116,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 9021.0 | 1113.01 MB/s | 0 | 0 |
+| — | 11952.0 | 840.12 MB/s | 0 | 0 |
 
 ## GetManyWithSkip
 
@@ -124,7 +124,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 537.1 | 3371.54 MB/s | 0 | 0 |
+| — | 654.3 | 2767.78 MB/s | 0 | 0 |
 
 ## GetPathsWithSkip
 
@@ -132,7 +132,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 941.5 | 1923.43 MB/s | 0 | 0 |
+| — | 1285.0 | 1409.42 MB/s | 0 | 0 |
 
 ## UnescapeString
 
@@ -140,16 +140,16 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short_clean | 2.2 | 7150.81 MB/s | 0 | 0 |
-| sentence_clean | 4.2 | 10558.62 MB/s | 0 | 0 |
-| url_clean | 4.2 | 12443.64 MB/s | 0 | 0 |
-| log_line_clean | 8.1 | 41732.52 MB/s | 0 | 0 |
-| path_escaped | 74.2 | 579.61 MB/s | 48 | 1 |
-| json_in_json | 97.1 | 556.01 MB/s | 64 | 1 |
-| prose_with_quotes | 61.0 | 671.60 MB/s | 48 | 1 |
-| unicode_heavy | 2.8 | 10543.87 MB/s | 0 | 0 |
-| unicode_escaped_dense | 245.3 | 782.67 MB/s | 192 | 1 |
-| mostly_clean_one_escape | 85.4 | 3582.90 MB/s | 320 | 1 |
+| short_clean | 3.7 | 4269.45 MB/s | 0 | 0 |
+| sentence_clean | 5.6 | 7794.29 MB/s | 0 | 0 |
+| url_clean | 5.6 | 9230.34 MB/s | 0 | 0 |
+| log_line_clean | 9.2 | 36680.80 MB/s | 0 | 0 |
+| path_escaped | 79.0 | 544.46 MB/s | 48 | 1 |
+| json_in_json | 114.6 | 471.14 MB/s | 64 | 1 |
+| prose_with_quotes | 61.8 | 663.11 MB/s | 48 | 1 |
+| unicode_heavy | 4.4 | 6868.22 MB/s | 0 | 0 |
+| unicode_escaped_dense | 339.7 | 565.15 MB/s | 192 | 1 |
+| mostly_clean_one_escape | 86.0 | 3556.04 MB/s | 320 | 1 |
 
 ## UnescapeStringInto
 
@@ -157,16 +157,16 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short_clean | 2.6 | 6239.08 MB/s | 0 | 0 |
-| sentence_clean | 4.3 | 10216.49 MB/s | 0 | 0 |
-| url_clean | 4.3 | 11962.26 MB/s | 0 | 0 |
-| log_line_clean | 8.0 | 41758.22 MB/s | 0 | 0 |
-| path_escaped | 57.5 | 747.56 MB/s | 0 | 0 |
-| json_in_json | 77.8 | 694.14 MB/s | 0 | 0 |
-| prose_with_quotes | 42.7 | 959.79 MB/s | 0 | 0 |
-| unicode_heavy | 3.1 | 9797.31 MB/s | 0 | 0 |
-| unicode_escaped_dense | 206.2 | 931.03 MB/s | 0 | 0 |
-| mostly_clean_one_escape | 18.2 | 16823.11 MB/s | 0 | 0 |
+| short_clean | 4.1 | 3932.61 MB/s | 0 | 0 |
+| sentence_clean | 6.2 | 7041.29 MB/s | 0 | 0 |
+| url_clean | 6.3 | 8311.57 MB/s | 0 | 0 |
+| log_line_clean | 9.4 | 35854.69 MB/s | 0 | 0 |
+| path_escaped | 55.8 | 770.50 MB/s | 0 | 0 |
+| json_in_json | 83.5 | 646.62 MB/s | 0 | 0 |
+| prose_with_quotes | 40.6 | 1010.47 MB/s | 0 | 0 |
+| unicode_heavy | 4.7 | 6409.77 MB/s | 0 | 0 |
+| unicode_escaped_dense | 296.4 | 647.77 MB/s | 0 | 0 |
+| mostly_clean_one_escape | 24.4 | 12552.16 MB/s | 0 | 0 |
 
 ## ParseIntShapes
 
@@ -174,16 +174,16 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| 1digit | 4.5 | — | 0 | 0 |
-| 3digit | 6.2 | — | 0 | 0 |
-| 5digit | 3.7 | — | 0 | 0 |
-| 10digit | 5.1 | — | 0 | 0 |
-| 13digit | 5.1 | — | 0 | 0 |
-| 16digit | 5.1 | — | 0 | 0 |
-| 19digit | 6.2 | — | 0 | 0 |
-| neg10digit | 5.2 | — | 0 | 0 |
-| 20digit_overflow | 6.0 | — | 0 | 0 |
-| notanint | 4.1 | — | 0 | 0 |
+| 1digit | 4.4 | — | 0 | 0 |
+| 3digit | 5.0 | — | 0 | 0 |
+| 5digit | 5.0 | — | 0 | 0 |
+| 10digit | 6.7 | — | 0 | 0 |
+| 13digit | 6.7 | — | 0 | 0 |
+| 16digit | 6.7 | — | 0 | 0 |
+| 19digit | 8.3 | — | 0 | 0 |
+| neg10digit | 6.6 | — | 0 | 0 |
+| 20digit_overflow | 8.1 | — | 0 | 0 |
+| notanint | 4.4 | — | 0 | 0 |
 
 ## ParseUintShapes
 
@@ -191,10 +191,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| 3digit | 5.8 | — | 0 | 0 |
-| 10digit | 4.4 | — | 0 | 0 |
-| 13digit | 4.4 | — | 0 | 0 |
-| 20digit | 5.8 | — | 0 | 0 |
+| 3digit | 4.7 | — | 0 | 0 |
+| 10digit | 5.9 | — | 0 | 0 |
+| 13digit | 5.9 | — | 0 | 0 |
+| 20digit | 7.8 | — | 0 | 0 |
 
 ## StringShapes
 
@@ -202,12 +202,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| empty | 2.1 | — | 0 | 0 |
-| short | 2.8 | — | 0 | 0 |
-| medium | 3.3 | — | 0 | 0 |
-| long | 6.7 | — | 0 | 0 |
-| escaped | 28.4 | — | 8 | 1 |
-| notastring | 1.8 | — | 0 | 0 |
+| empty | 2.8 | — | 0 | 0 |
+| short | 4.1 | — | 0 | 0 |
+| medium | 5.0 | — | 0 | 0 |
+| long | 8.1 | — | 0 | 0 |
+| escaped | 36.5 | — | 8 | 1 |
+| notastring | 2.5 | — | 0 | 0 |
 
 ## BoolShapes
 
@@ -215,9 +215,9 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| true | 0.6 | — | 0 | 0 |
-| false | 0.9 | — | 0 | 0 |
-| null | 1.1 | — | 0 | 0 |
+| true | 0.8 | — | 0 | 0 |
+| false | 1.1 | — | 0 | 0 |
+| null | 1.2 | — | 0 | 0 |
 
 ## KindOfShapes
 
@@ -225,14 +225,14 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| string | 2.2 | — | 0 | 0 |
-| number | 2.1 | — | 0 | 0 |
-| object | 2.1 | — | 0 | 0 |
-| array | 2.2 | — | 0 | 0 |
-| null | 2.4 | — | 0 | 0 |
-| true | 2.6 | — | 0 | 0 |
-| invalid | 2.0 | — | 0 | 0 |
-| ws_number | 4.0 | — | 0 | 0 |
+| string | 2.8 | — | 0 | 0 |
+| number | 2.8 | — | 0 | 0 |
+| object | 2.8 | — | 0 | 0 |
+| array | 2.8 | — | 0 | 0 |
+| null | 3.1 | — | 0 | 0 |
+| true | 3.7 | — | 0 | 0 |
+| invalid | 2.8 | — | 0 | 0 |
+| ws_number | 3.8 | — | 0 | 0 |
 
 ## UnescapeCopyShapes
 
@@ -240,11 +240,11 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short | 12.4 | — | 8 | 1 |
-| medium | 19.2 | — | 32 | 1 |
-| long | 37.2 | — | 128 | 1 |
-| escaped | 27.1 | — | 8 | 1 |
-| long_late_escape | 49.3 | — | 144 | 1 |
+| short | 17.1 | — | 8 | 1 |
+| medium | 26.2 | — | 32 | 1 |
+| long | 39.3 | — | 128 | 1 |
+| escaped | 36.1 | — | 8 | 1 |
+| long_late_escape | 55.7 | — | 144 | 1 |
 
 ## ArrayEachIndexVsEach
 
@@ -252,8 +252,8 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| each | 1644.0 | 1339.04 MB/s | 0 | 0 |
-| index | 1781.0 | 1235.64 MB/s | 0 | 0 |
+| each | 1701.0 | 1293.67 MB/s | 0 | 0 |
+| index | 1697.0 | 1297.03 MB/s | 0 | 0 |
 
 ## ArrayEachIndexShapes
 
@@ -261,9 +261,9 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| scalars | 1749.0 | 1258.31 MB/s | 0 | 0 |
-| strings | 694.5 | 3313.31 MB/s | 0 | 0 |
-| records | 540.1 | 5126.91 MB/s | 0 | 0 |
+| scalars | 1702.0 | 1292.88 MB/s | 0 | 0 |
+| strings | 922.5 | 2494.35 MB/s | 0 | 0 |
+| records | 659.0 | 4201.56 MB/s | 0 | 0 |
 
 ## ErrStop
 
@@ -271,7 +271,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 15.6 | — | 0 | 0 |
+| — | 17.8 | — | 0 | 0 |
 
 ## ParseInt
 
@@ -287,27 +287,27 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| numbers/0 | 8.3 | 240.37 MB/s | 0 | 0 |
-| numbers/1 | 80.9 | 111.28 MB/s | 48 | 3 |
-| numbers/4 | 176.2 | 187.34 MB/s | 120 | 6 |
-| numbers/16 | 485.7 | 265.59 MB/s | 408 | 18 |
-| numbers/17 | 570.6 | 240.10 MB/s | 672 | 19 |
-| numbers/256 | 7139.0 | 287.03 MB/s | 10904 | 261 |
-| numbers/4096 | 126350.0 | 259.35 MB/s | 272281 | 4107 |
-| strings/0 | 8.5 | 235.63 MB/s | 0 | 0 |
-| strings/1 | 94.5 | 190.49 MB/s | 72 | 4 |
-| strings/4 | 230.9 | 298.78 MB/s | 216 | 10 |
-| strings/16 | 764.5 | 357.10 MB/s | 792 | 34 |
-| strings/17 | 858.7 | 337.72 MB/s | 1080 | 36 |
-| strings/256 | 12244.0 | 355.51 MB/s | 17048 | 517 |
-| strings/4096 | 216538.0 | 321.57 MB/s | 370584 | 8203 |
-| records/0 | 8.7 | 228.85 MB/s | 0 | 0 |
-| records/1 | 415.2 | 103.58 MB/s | 488 | 12 |
-| records/4 | 1462.0 | 115.62 MB/s | 1880 | 42 |
-| records/16 | 5637.0 | 119.39 MB/s | 7448 | 162 |
-| records/17 | 6117.0 | 116.88 MB/s | 8152 | 172 |
-| records/256 | 91630.0 | 117.35 MB/s | 123544 | 2565 |
-| records/4096 | 1716134.0 | 100.24 MB/s | 2074533 | 40971 |
+| numbers/0 | 8.1 | 246.58 MB/s | 0 | 0 |
+| numbers/1 | 112.6 | 79.90 MB/s | 48 | 2 |
+| numbers/4 | 199.7 | 165.29 MB/s | 120 | 2 |
+| numbers/16 | 360.9 | 357.47 MB/s | 408 | 2 |
+| numbers/17 | 385.6 | 355.31 MB/s | 482 | 2 |
+| numbers/256 | 3235.0 | 633.31 MB/s | 6937 | 6 |
+| numbers/4096 | 51574.0 | 635.37 MB/s | 98347 | 66 |
+| strings/0 | 8.1 | 245.63 MB/s | 0 | 0 |
+| strings/1 | 111.4 | 161.53 MB/s | 70 | 2 |
+| strings/4 | 189.0 | 364.99 MB/s | 208 | 2 |
+| strings/16 | 507.8 | 537.62 MB/s | 760 | 2 |
+| strings/17 | 549.5 | 527.76 MB/s | 822 | 2 |
+| strings/256 | 6534.0 | 666.18 MB/s | 12577 | 11 |
+| strings/4096 | 110261.0 | 631.53 MB/s | 188689 | 158 |
+| records/0 | 8.1 | 246.55 MB/s | 0 | 0 |
+| records/1 | 432.8 | 99.35 MB/s | 482 | 5 |
+| records/4 | 1399.0 | 120.81 MB/s | 1856 | 14 |
+| records/16 | 5172.0 | 130.12 MB/s | 7353 | 51 |
+| records/17 | 5508.0 | 129.82 MB/s | 7827 | 54 |
+| records/256 | 80801.0 | 133.08 MB/s | 118060 | 790 |
+| records/4096 | 1807407.0 | 95.18 MB/s | 1876610 | 12615 |
 
 ## ValidShapes
 
@@ -315,15 +315,15 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| scalar | 31.6 | 221.27 MB/s | 0 | 0 |
-| empty_object | 17.0 | 117.81 MB/s | 0 | 0 |
-| record | 795.8 | 2275.72 MB/s | 0 | 0 |
-| pretty_record | 803.0 | 2562.91 MB/s | 0 | 0 |
-| records | 1905.0 | 1453.64 MB/s | 0 | 0 |
-| strings | 599.8 | 3836.20 MB/s | 0 | 0 |
-| numbers | 450.7 | 4883.55 MB/s | 0 | 0 |
-| escapes | 1739.0 | 1955.64 MB/s | 0 | 0 |
-| deep | 889.7 | 288.86 MB/s | 0 | 0 |
+| scalar | 32.6 | 214.82 MB/s | 0 | 0 |
+| empty_object | 24.9 | 80.17 MB/s | 0 | 0 |
+| record | 769.9 | 2352.24 MB/s | 0 | 0 |
+| pretty_record | 857.7 | 2399.44 MB/s | 0 | 0 |
+| records | 2063.0 | 1342.24 MB/s | 0 | 0 |
+| strings | 721.1 | 3191.03 MB/s | 0 | 0 |
+| numbers | 658.7 | 3341.64 MB/s | 0 | 0 |
+| escapes | 2279.0 | 1492.39 MB/s | 0 | 0 |
+| deep | 924.6 | 277.94 MB/s | 0 | 0 |
 
 ## String
 
@@ -331,7 +331,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 3.2 | — | 0 | 0 |
+| — | 4.8 | — | 0 | 0 |
 
 ## Set
 
@@ -339,11 +339,11 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| append | 54.7 | — | 0 | 0 |
-| append_empty | 20.4 | — | 0 | 0 |
-| replace | 34.4 | — | 0 | 0 |
-| create_nested | 41.2 | — | 0 | 0 |
-| overwrite_nonobject | 43.4 | — | 0 | 0 |
+| append | 76.3 | — | 0 | 0 |
+| append_empty | 21.8 | — | 0 | 0 |
+| replace | 50.7 | — | 0 | 0 |
+| create_nested | 50.7 | — | 0 | 0 |
+| overwrite_nonobject | 56.0 | — | 0 | 0 |
 
 ## SetMany
 
@@ -351,7 +351,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 108.8 | — | 0 | 0 |
+| — | 136.9 | — | 0 | 0 |
 
 ## SetPaths
 
@@ -359,7 +359,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 263.2 | — | 0 | 0 |
+| — | 309.5 | — | 0 | 0 |
 
 ## SetManyEarlyExit
 
@@ -367,7 +367,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 76.6 | — | 0 | 0 |
+| — | 102.4 | — | 0 | 0 |
 
 ## SetPathsEarlyExit
 
@@ -375,7 +375,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 107.9 | — | 0 | 0 |
+| — | 137.5 | — | 0 | 0 |
 
 ## StreamMatrix
 
@@ -383,10 +383,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| readall+walk | 393912.0 | 2808.40 MB/s | 2293536 | 25 |
-| stream | 91744.0 | 12058.12 MB/s | 67136 | 5 |
-| stream_reused | 79365.0 | 13938.86 MB/s | 33 | 1 |
-| stream_points | 763873.0 | 1448.23 MB/s | 67136 | 5 |
+| readall+walk | 369672.0 | 2992.55 MB/s | 2293536 | 25 |
+| stream | 134364.0 | 8233.31 MB/s | 67136 | 5 |
+| stream_reused | 123770.0 | 8938.01 MB/s | 34 | 1 |
+| stream_points | 1136863.0 | 973.08 MB/s | 67136 | 5 |
 
 ## StreamShapes
 
@@ -394,15 +394,15 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| scalars/inmemory | 15565.0 | 1413.51 MB/s | 0 | 0 |
-| scalars/stream | 31408.0 | 700.49 MB/s | 67120 | 4 |
-| scalars/stream_reused | 19272.0 | 1141.58 MB/s | 32 | 1 |
-| strings/inmemory | 6208.0 | 3704.97 MB/s | 0 | 0 |
-| strings/stream | 16530.0 | 1391.47 MB/s | 67120 | 4 |
-| strings/stream_reused | 6339.0 | 3628.70 MB/s | 32 | 1 |
-| records/inmemory | 5477.0 | 5148.35 MB/s | 0 | 0 |
-| records/stream | 15005.0 | 1879.19 MB/s | 67120 | 4 |
-| records/stream_reused | 5978.0 | 4717.11 MB/s | 32 | 1 |
+| scalars/inmemory | 16232.0 | 1355.42 MB/s | 0 | 0 |
+| scalars/stream | 28130.0 | 782.11 MB/s | 67120 | 4 |
+| scalars/stream_reused | 18569.0 | 1184.83 MB/s | 32 | 1 |
+| strings/inmemory | 8795.0 | 2615.18 MB/s | 0 | 0 |
+| strings/stream | 18113.0 | 1269.86 MB/s | 67120 | 4 |
+| strings/stream_reused | 9601.0 | 2395.64 MB/s | 32 | 1 |
+| records/inmemory | 6711.0 | 4201.95 MB/s | 0 | 0 |
+| records/stream | 18777.0 | 1501.74 MB/s | 67120 | 4 |
+| records/stream_reused | 7661.0 | 3680.63 MB/s | 32 | 1 |
 
 ## StreamSkipToKey
 
@@ -410,7 +410,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 61252.0 | 14349.32 MB/s | 67136 | 5 |
+| — | 95663.0 | 9187.76 MB/s | 67136 | 5 |
 
 ## StreamObjectEach
 
@@ -418,8 +418,8 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| stream | 725.9 | 1799.18 MB/s | 32 | 1 |
-| inmemory | 670.0 | 1949.31 MB/s | 0 | 0 |
+| stream | 797.5 | 1637.65 MB/s | 32 | 1 |
+| inmemory | 663.5 | 1968.44 MB/s | 0 | 0 |
 
 ## StreamDescent
 
@@ -427,9 +427,9 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| get | 1134.0 | 3180.82 MB/s | 32 | 1 |
-| arrayeach | 1137.0 | 3173.31 MB/s | 32 | 1 |
-| inmemory | 1040.0 | 3467.77 MB/s | 0 | 0 |
+| get | 1433.0 | 2517.41 MB/s | 32 | 1 |
+| arrayeach | 1448.0 | 2490.55 MB/s | 32 | 1 |
+| inmemory | 1325.0 | 2721.58 MB/s | 0 | 0 |
 
 ## StreamLargeElements
 
@@ -437,7 +437,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 150135.0 | 7934.62 MB/s | 51 | 1 |
+| — | 195570.0 | 6091.25 MB/s | 56 | 1 |
 
 ## StripDefaults
 
@@ -445,7 +445,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1875.0 | 1475.12 MB/s | 0 | 0 |
+| — | 2232.0 | 1239.31 MB/s | 0 | 0 |
 
 ## StripDefaultsCompact
 
@@ -453,7 +453,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1766.0 | 1565.83 MB/s | 0 | 0 |
+| — | 2151.0 | 1285.84 MB/s | 0 | 0 |
 
 ## UnescapeStringCopy
 
@@ -461,7 +461,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 19.6 | — | 32 | 1 |
+| — | 24.5 | — | 32 | 1 |
 
 ## Valid
 
@@ -469,7 +469,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 151.6 | 1226.83 MB/s | 0 | 0 |
+| — | 171.1 | 1087.10 MB/s | 0 | 0 |
 
 ## ArrayEachStrings
 
@@ -477,7 +477,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 689.2 | 3338.64 MB/s | 0 | 0 |
+| — | 926.7 | 2483.11 MB/s | 0 | 0 |
 
 ## ObjectEachRecord
 
@@ -485,7 +485,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 683.8 | 2648.32 MB/s | 0 | 0 |
+| — | 706.9 | 2562.00 MB/s | 0 | 0 |
 
 ## ObjectEachRecordCompact
 
@@ -493,7 +493,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 648.6 | 2792.03 MB/s | 0 | 0 |
+| — | 684.1 | 2647.09 MB/s | 0 | 0 |
 
 ## ObjectEachNested
 
@@ -501,7 +501,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 690.5 | 2622.81 MB/s | 0 | 0 |
+| — | 686.3 | 2638.80 MB/s | 0 | 0 |
 
 ## ArrayEachRecords
 
@@ -509,7 +509,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 546.4 | 5067.31 MB/s | 0 | 0 |
+| — | 655.1 | 4226.94 MB/s | 0 | 0 |
 
 ## ArrayEachScalars
 
@@ -517,7 +517,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 1660.0 | 1325.58 MB/s | 0 | 0 |
+| — | 1701.0 | 1294.21 MB/s | 0 | 0 |
 
 ## ArrayEachSeries
 
@@ -525,7 +525,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| — | 2487.0 | 532.85 MB/s | 0 | 0 |
+| — | 2926.0 | 452.86 MB/s | 0 | 0 |
 
 ## DecodeSmallSlices
 
@@ -533,8 +533,8 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| plain | 85.3 | — | 24 | 1 |
-| arena | 85.0 | — | 24 | 0 |
+| plain | 106.6 | — | 24 | 1 |
+| arena | 104.8 | — | 24 | 0 |
 
 ## ReadIntShapes
 
@@ -542,13 +542,13 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| d01 | 849.0 | — | 0 | 0 |
-| d03 | 1092.0 | — | 0 | 0 |
-| d06 | 1425.0 | — | 0 | 0 |
-| d09 | 1081.0 | — | 0 | 0 |
-| d10 | 1142.0 | — | 0 | 0 |
-| d13 | 1495.0 | — | 0 | 0 |
-| d18 | 2064.0 | — | 0 | 0 |
+| d01 | 1078.0 | — | 0 | 0 |
+| d03 | 1321.0 | — | 0 | 0 |
+| d06 | 1698.0 | — | 0 | 0 |
+| d09 | 1383.0 | — | 0 | 0 |
+| d10 | 1515.0 | — | 0 | 0 |
+| d13 | 1773.0 | — | 0 | 0 |
+| d18 | 2400.0 | — | 0 | 0 |
 
 ## EscapeScratch
 
@@ -556,8 +556,8 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| carve | 21.4 | — | 64 | 0 |
-| make | 21.9 | — | 64 | 1 |
+| carve | 25.3 | — | 64 | 0 |
+| make | 25.8 | — | 64 | 1 |
 
 ## FloatRunShapes
 
@@ -565,11 +565,11 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short | 27969.0 | 2291.73 MB/s | 0 | 0 |
-| short_space | 29811.0 | 2418.42 MB/s | 0 | 0 |
-| digits6 | 24377.0 | 1480.80 MB/s | 0 | 0 |
-| long17 | 47955.0 | 1670.26 MB/s | 0 | 0 |
-| long16 | 36227.0 | 1990.14 MB/s | 0 | 0 |
+| short | 23890.0 | 2682.96 MB/s | 0 | 0 |
+| short_space | 26042.0 | 2768.40 MB/s | 0 | 0 |
+| digits6 | 21237.0 | 1699.73 MB/s | 0 | 0 |
+| long17 | 45850.0 | 1746.94 MB/s | 0 | 0 |
+| long16 | 32772.0 | 2199.96 MB/s | 0 | 0 |
 
 ## DecodeFloat64Array
 
@@ -577,12 +577,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| short3/scalar | 37.5 | — | 0 | 0 |
-| short3/kernel | 21.1 | — | 0 | 0 |
-| coord2/scalar | 33.8 | — | 0 | 0 |
-| coord2/kernel | 23.4 | — | 0 | 0 |
-| pretty3/scalar | 45.9 | — | 0 | 0 |
-| pretty3/kernel | 27.2 | — | 0 | 0 |
+| short3/scalar | 57.0 | — | 0 | 0 |
+| short3/kernel | 26.3 | — | 0 | 0 |
+| coord2/scalar | 53.1 | — | 0 | 0 |
+| coord2/kernel | 29.4 | — | 0 | 0 |
+| pretty3/scalar | 68.0 | — | 0 | 0 |
+| pretty3/kernel | 26.9 | — | 0 | 0 |
 
 ## DecodeIntSliceRun
 
@@ -590,11 +590,11 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| scalar/sep"," | 26479.0 | 741.42 MB/s | 0 | 0 |
-| kernel/sep"," | 8384.0 | 2341.68 MB/s | 0 | 0 |
-| scalar/sep",_" | 29683.0 | 796.12 MB/s | 0 | 0 |
-| kernel/sep",_" | 8725.0 | 2708.50 MB/s | 0 | 0 |
-| kernel-only | 8372.0 | 2345.04 MB/s | 0 | 0 |
+| scalar/sep"," | 38646.0 | 508.00 MB/s | 0 | 0 |
+| kernel/sep"," | 9631.0 | 2038.33 MB/s | 0 | 0 |
+| scalar/sep",_" | 38544.0 | 613.09 MB/s | 0 | 0 |
+| kernel/sep",_" | 9967.0 | 2371.04 MB/s | 0 | 0 |
+| kernel-only | 9583.0 | 2048.63 MB/s | 0 | 0 |
 
 ## ParseIntRunShapes
 
@@ -602,13 +602,13 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| "1," | 7016.0 | 1151.68 MB/s | 0 | 0 |
-| "12," | 7356.0 | 1642.23 MB/s | 0 | 0 |
-| "123," | 7622.0 | 2109.78 MB/s | 0 | 0 |
-| "1234," | 8041.0 | 2497.30 MB/s | 0 | 0 |
-| "123456," | 8712.0 | 3222.99 MB/s | 0 | 0 |
-| "1234567," | 8963.0 | 3578.99 MB/s | 0 | 0 |
-| "1234,_" | 8621.0 | 2793.00 MB/s | 0 | 0 |
+| "1," | 8049.0 | 1003.87 MB/s | 0 | 0 |
+| "12," | 8321.0 | 1451.79 MB/s | 0 | 0 |
+| "123," | 8658.0 | 1857.29 MB/s | 0 | 0 |
+| "1234," | 9015.0 | 2227.44 MB/s | 0 | 0 |
+| "123456," | 9629.0 | 2916.06 MB/s | 0 | 0 |
+| "1234567," | 10556.0 | 3039.09 MB/s | 0 | 0 |
+| "1234,_" | 9352.0 | 2574.87 MB/s | 0 | 0 |
 
 ## DecodeIntSliceShort
 
@@ -616,18 +616,18 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| 2/scalar | 33.4 | — | 16 | 1 |
-| 2/kernel | 28.8 | — | 16 | 1 |
-| 3/scalar | 40.8 | — | 24 | 1 |
-| 3/kernel | 31.9 | — | 24 | 1 |
-| 4/scalar | 48.3 | — | 32 | 1 |
-| 4/kernel | 35.0 | — | 32 | 1 |
-| 6/scalar | 63.9 | — | 48 | 1 |
-| 6/kernel | 42.3 | — | 48 | 1 |
-| 8/scalar | 79.3 | — | 64 | 1 |
-| 8/kernel | 49.1 | — | 64 | 1 |
-| 12/scalar | 110.7 | — | 96 | 1 |
-| 12/kernel | 60.9 | — | 96 | 1 |
+| 2/scalar | 47.0 | — | 16 | 1 |
+| 2/kernel | 42.2 | — | 16 | 1 |
+| 3/scalar | 57.2 | — | 24 | 1 |
+| 3/kernel | 46.5 | — | 24 | 1 |
+| 4/scalar | 67.1 | — | 32 | 1 |
+| 4/kernel | 49.4 | — | 32 | 1 |
+| 6/scalar | 85.8 | — | 48 | 1 |
+| 6/kernel | 55.7 | — | 48 | 1 |
+| 8/scalar | 104.2 | — | 64 | 1 |
+| 8/kernel | 61.3 | — | 64 | 1 |
+| 12/scalar | 141.7 | — | 96 | 1 |
+| 12/kernel | 73.9 | — | 96 | 1 |
 
 ## ParseIntUnstable
 
@@ -635,15 +635,15 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| d01 | 4.5 | — | 0 | 0 |
-| d03 | 6.6 | — | 0 | 0 |
-| d05 | 3.7 | — | 0 | 0 |
-| d08 | 3.7 | — | 0 | 0 |
-| d10 | 5.2 | — | 0 | 0 |
-| d13 | 5.2 | — | 0 | 0 |
-| d16 | 5.2 | — | 0 | 0 |
-| d19 | 6.5 | — | 0 | 0 |
-| d20 | 6.4 | — | 0 | 0 |
+| d01 | 4.7 | — | 0 | 0 |
+| d03 | 5.9 | — | 0 | 0 |
+| d05 | 4.7 | — | 0 | 0 |
+| d08 | 4.7 | — | 0 | 0 |
+| d10 | 6.5 | — | 0 | 0 |
+| d13 | 6.4 | — | 0 | 0 |
+| d16 | 6.5 | — | 0 | 0 |
+| d19 | 8.5 | — | 0 | 0 |
+| d20 | 8.4 | — | 0 | 0 |
 
 ## Float64Points
 
@@ -651,12 +651,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| canada/ring6 | 169.4 | — | — | — |
-| canada/ring1000 | 29024.0 | — | — | — |
-| geometry/ring6 | 141.5 | — | — | — |
-| geometry/ring1000 | 21995.0 | — | — | — |
-| citylots/ring6 | 184.5 | — | — | — |
-| citylots/ring1000 | 31393.0 | — | — | — |
+| canada/ring6 | 166.6 | — | — | — |
+| canada/ring1000 | 25941.0 | — | — | — |
+| geometry/ring6 | 147.0 | — | — | — |
+| geometry/ring1000 | 21139.0 | — | — | — |
+| citylots/ring6 | 178.1 | — | — | — |
+| citylots/ring1000 | 30985.0 | — | — | — |
 
 ## ValueScanner
 
@@ -664,12 +664,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| records/whole | 11261.0 | 817.75 MB/s | 0 | 0 |
-| records/4k | 11274.0 | 816.81 MB/s | 0 | 0 |
-| strings/whole | 4549.0 | 2462.98 MB/s | 0 | 0 |
-| strings/4k | 4595.0 | 2438.61 MB/s | 0 | 0 |
-| numbers/whole | 79.5 | 105759.88 MB/s | 0 | 0 |
-| numbers/4k | 86.3 | 97349.51 MB/s | 0 | 0 |
+| records/whole | 11750.0 | 783.77 MB/s | 0 | 0 |
+| records/4k | 11737.0 | 784.59 MB/s | 0 | 0 |
+| strings/whole | 4876.0 | 2298.07 MB/s | 0 | 0 |
+| strings/4k | 4962.0 | 2257.99 MB/s | 0 | 0 |
+| numbers/whole | 166.8 | 50392.19 MB/s | 0 | 0 |
+| numbers/4k | 185.4 | 45323.00 MB/s | 0 | 0 |
 
 ## ScanFloatShapes
 
@@ -677,10 +677,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| slow | 374.2 | — | 0 | 0 |
-| canada | 281.6 | — | 0 | 0 |
-| mesh | 230.3 | — | 0 | 0 |
-| array | 187.7 | — | 0 | 0 |
+| slow | 542.7 | — | 0 | 0 |
+| canada | 424.8 | — | 0 | 0 |
+| mesh | 374.9 | — | 0 | 0 |
+| array | 293.3 | — | 0 | 0 |
 
 ## ScanFloatSlowShapes
 
@@ -688,10 +688,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| slow | 436.7 | — | 0 | 0 |
-| canada | 403.6 | — | 0 | 0 |
-| mesh | 318.3 | — | 0 | 0 |
-| array | 301.8 | — | 0 | 0 |
+| slow | 433.9 | — | 0 | 0 |
+| canada | 491.8 | — | 0 | 0 |
+| mesh | 328.7 | — | 0 | 0 |
+| array | 298.1 | — | 0 | 0 |
 
 ## SkipBlocksVariant
 
@@ -699,15 +699,12 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| stringObj/goloop | 3107.0 | 7723.51 MB/s | 0 | 0 |
-| numberObj/goloop | 1030.0 | 9900.87 MB/s | 0 | 0 |
-| nestedMixed/goloop | 1581.0 | 6830.88 MB/s | 0 | 0 |
-| stringObj/avx2 | 1556.0 | 15422.71 MB/s | 0 | 0 |
-| numberObj/avx2 | 525.4 | 19409.97 MB/s | 0 | 0 |
-| nestedMixed/avx2 | 980.5 | 11015.57 MB/s | 0 | 0 |
-| stringObj/avx512 | 1204.0 | 19930.75 MB/s | 0 | 0 |
-| numberObj/avx512 | 356.8 | 28584.33 MB/s | 0 | 0 |
-| nestedMixed/avx512 | 1039.0 | 10398.49 MB/s | 0 | 0 |
+| stringObj/goloop | 3666.0 | 6546.27 MB/s | 0 | 0 |
+| numberObj/goloop | 1296.0 | 7866.02 MB/s | 0 | 0 |
+| nestedMixed/goloop | 2122.0 | 5091.15 MB/s | 0 | 0 |
+| stringObj/avx2 | 1940.0 | 12371.28 MB/s | 0 | 0 |
+| numberObj/avx2 | 715.2 | 14258.31 MB/s | 0 | 0 |
+| nestedMixed/avx2 | 1231.0 | 8774.94 MB/s | 0 | 0 |
 
 ## SkipContainer
 
@@ -715,14 +712,14 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| stringObj/current | 10724.0 | 2237.79 MB/s | 0 | 0 |
-| stringObj/dispatch | 1197.0 | 20054.10 MB/s | 0 | 0 |
-| numberObj/current | 3843.0 | 2653.71 MB/s | 0 | 0 |
-| numberObj/dispatch | 359.9 | 28335.15 MB/s | 0 | 0 |
-| numberArr/current | 62.0 | 106409.68 MB/s | 0 | 0 |
-| numberArr/dispatch | 64.9 | 101730.35 MB/s | 0 | 0 |
-| nestedMixed/current | 15302.0 | 705.87 MB/s | 0 | 0 |
-| nestedMixed/dispatch | 1037.0 | 10414.57 MB/s | 0 | 0 |
+| stringObj/current | 10032.0 | 2392.20 MB/s | 0 | 0 |
+| stringObj/dispatch | 1910.0 | 12566.75 MB/s | 0 | 0 |
+| numberObj/current | 3850.0 | 2648.58 MB/s | 0 | 0 |
+| numberObj/dispatch | 716.4 | 14235.02 MB/s | 0 | 0 |
+| numberArr/current | 124.8 | 52908.05 MB/s | 0 | 0 |
+| numberArr/dispatch | 134.0 | 49270.24 MB/s | 0 | 0 |
+| nestedMixed/current | 15873.0 | 680.48 MB/s | 0 | 0 |
+| nestedMixed/dispatch | 1234.0 | 8749.52 MB/s | 0 | 0 |
 
 ## SkipSmall
 
@@ -730,10 +727,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| pair | 10.6 | 1703.18 MB/s | 0 | 0 |
-| record | 6.9 | 7871.98 MB/s | 0 | 0 |
-| tiny | 6.9 | 1015.93 MB/s | 0 | 0 |
-| twoBlock | 9.8 | 8965.21 MB/s | 0 | 0 |
+| pair | 16.3 | 1103.84 MB/s | 0 | 0 |
+| record | 10.1 | 5330.95 MB/s | 0 | 0 |
+| tiny | 10.2 | 687.91 MB/s | 0 | 0 |
+| twoBlock | 13.7 | 6415.40 MB/s | 0 | 0 |
 
 ## SkipSmallAtEnd
 
@@ -741,10 +738,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| pair | 10.8 | 1671.63 MB/s | 0 | 0 |
-| record | 7.3 | 7412.22 MB/s | 0 | 0 |
-| tiny | 7.5 | 934.96 MB/s | 0 | 0 |
-| twoBlock | 10.6 | 8284.13 MB/s | 0 | 0 |
+| pair | 16.9 | 1064.12 MB/s | 0 | 0 |
+| record | 11.0 | 4902.26 MB/s | 0 | 0 |
+| tiny | 11.1 | 629.88 MB/s | 0 | 0 |
+| twoBlock | 15.3 | 5740.51 MB/s | 0 | 0 |
 
 ## SkipSmallScalar
 
@@ -752,10 +749,10 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| pair | 13.6 | 1326.31 MB/s | 0 | 0 |
-| record | 31.7 | 1704.80 MB/s | 0 | 0 |
-| tiny | 9.9 | 704.41 MB/s | 0 | 0 |
-| twoBlock | 18.4 | 4768.76 MB/s | 0 | 0 |
+| pair | 18.8 | 959.91 MB/s | 0 | 0 |
+| record | 44.4 | 1215.63 MB/s | 0 | 0 |
+| tiny | 16.6 | 421.16 MB/s | 0 | 0 |
+| twoBlock | 25.8 | 3417.41 MB/s | 0 | 0 |
 
 ## IndexStructural
 
@@ -763,14 +760,14 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| 8 | 3.6 | 2240.44 MB/s | 0 | 0 |
-| 24 | 5.5 | 4332.31 MB/s | 0 | 0 |
-| 40 | 5.5 | 7210.55 MB/s | 0 | 0 |
-| 72 | 5.6 | 12949.54 MB/s | 0 | 0 |
-| 136 | 6.2 | 21931.67 MB/s | 0 | 0 |
-| 520 | 8.3 | 62392.51 MB/s | 0 | 0 |
-| 4104 | 38.4 | 106785.39 MB/s | 0 | 0 |
-| 20000 | 187.1 | 106866.77 MB/s | 0 | 0 |
+| 8 | 8.4 | 947.80 MB/s | 0 | 0 |
+| 24 | 15.0 | 1601.93 MB/s | 0 | 0 |
+| 40 | 8.4 | 4738.27 MB/s | 0 | 0 |
+| 72 | 9.1 | 7950.11 MB/s | 0 | 0 |
+| 136 | 9.7 | 14018.20 MB/s | 0 | 0 |
+| 520 | 15.6 | 33252.56 MB/s | 0 | 0 |
+| 4104 | 82.5 | 49744.33 MB/s | 0 | 0 |
+| 20000 | 352.1 | 56796.76 MB/s | 0 | 0 |
 
 ## ValidNumbers
 
@@ -778,7 +775,7 @@ The Benchmark* functions in the lightning module itself (`pkg/json`, `pkg/unstab
 
 | Case | ns/op | Throughput | B/op | allocs/op |
 |---|--:|--:|--:|--:|
-| flat | 10599.0 | 6038.66 MB/s | 0 | 0 |
-| canada | 10891.0 | 3773.77 MB/s | 0 | 0 |
-| geometry | 10899.0 | 3590.61 MB/s | 0 | 0 |
-| objects | 25949.0 | 789.72 MB/s | 0 | 0 |
+| flat | 15538.0 | 4118.87 MB/s | 0 | 0 |
+| canada | 12649.0 | 3249.31 MB/s | 0 | 0 |
+| geometry | 12626.0 | 3099.59 MB/s | 0 | 0 |
+| objects | 28094.0 | 729.41 MB/s | 0 | 0 |
