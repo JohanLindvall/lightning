@@ -1,56 +1,32 @@
 package unstable
 
-// The arm64 SVE2 scanners spell their instructions as WORD constants, because
-// the Go assembler has no SVE mnemonics; internal/sveasm regenerates those
-// constants from the mnemonics written in their comments. The directive lives
-// here rather than in simd_arm64.go so that `go generate ./...` reaches it from
-// any host — the tool prefers the aarch64 cross-assembler and so is not itself
-// arm64-only, whereas a directive inside a `//go:build arm64` file would be
-// skipped everywhere else. `make sveasm-check` is the gate; see the Makefile.
+// The arm64 SVE2 scanners spell instructions as WORD constants, which internal/sveasm
+// regenerates from the mnemonics in their comments. The directive is here because go
+// generate would skip it in an arm64-only file on other hosts. `make sveasm-check` is the
+// gate.
 //
 //go:generate go run ../../internal/sveasm -w simd_arm64.s
 
-// This file holds the exported, inlinable wrappers over the per-architecture
-// SIMD scanners (defined in simd_amd64.go / simd_arm64.go, with simd_scalar.go
-// dispatching every other architecture to the generic implementations in
-// simd_other.go). They let generated decoders reach the scanner inline at the
-// call site rather than through a Read* call.
+// Exported, inlinable wrappers over the per-architecture scanners, for generated decoders
+// to call directly.
 
-// IndexCloseOrEscape returns the index of the first '"' or '\\' byte in b, or
-// len(b) if neither is present. It is exported (and inlinable) so generated
-// decoders can write the object-key / string read inline at the call site — the
-// no-escape fast path — instead of paying a ReadKey call; ReadKey stays the
-// escape/error fallback.
+// IndexCloseOrEscape returns the index of the first '"' or '\\' in b, or len(b) if there
+// is none.
 func IndexCloseOrEscape(b []byte) int { return indexCloseOrEscape(b) }
 
-// IndexCloseOrEscapeAt is IndexCloseOrEscape starting the scan at i and
-// returning an ABSOLUTE index into b (len(b) if there is no '"' or '\\' at or
-// after i). It is what generated decoders and the readers here call, because
-// expressing the start as IndexCloseOrEscape(b[i:]) makes the caller pay for a
-// reslice — seven instructions on arm64: the len and cap subtractions and the
-// negative-length clamp on the base pointer — once per object key and once per
-// string value, where handing the offset to the scanner costs one argument word
-// and nothing in the scan itself. Measured -20.7% on a key-read-shaped micro,
-// and the absolute result is what every caller wanted anyway.
-//
-// An i past the end of b is not an error: the answer is len(b), the same as a
-// scan that found nothing. Every implementation agrees on that, and the amd64
-// one needs an explicit guard to (its byte count would otherwise go negative and
-// walk off the buffer), which TestIndexCloseOrEscapeAtPastEnd pins.
+// IndexCloseOrEscapeAt is IndexCloseOrEscape starting the scan at i. The result is an
+// index into b, or len(b) if there is no match at or after i, including when i is past
+// the end. Passing the offset is cheaper than reslicing b[i:] at the call site.
 func IndexCloseOrEscapeAt(b []byte, i int) int { return indexCloseOrEscapeAt(b, i) }
 
-// IndexEscape returns the index of the first byte that JSON string encoding must
-// escape — a control byte < 0x20, '"' or '\\' — or len(b) if none. It is the
-// scan behind EscapeString/EscapeStringInto: a clean run is copied out in bulk and
-// only the escape byte at the returned index is expanded. SIMD on amd64
-// (SSE2/AVX2) and arm64 (NEON, or SVE2 where the core has it); SWAR elsewhere.
+// EscapeScanMin is the input length below which a caller that expects escapes should walk
+// words with SwarNeedsEscape instead of calling IndexEscape or IndexEscapeNonASCII.
+const EscapeScanMin = escapeScanMin
+
+// IndexEscape returns the index of the first byte that JSON string encoding must escape,
+// a control byte < 0x20, '"' or '\\', or len(b) if there is none.
 func IndexEscape(b []byte) int { return indexEscape(b) }
 
-// IndexEscapeNonASCII returns the index of the first byte that is either one
-// JSON string encoding must escape (a control byte < 0x20, '"' or '\\') or a
-// non-ASCII byte (>= 0x80), or len(b) if none. It is the scan behind
-// EscapeStringInto's UTF-8 handling: the walk runs on it until the first
-// non-ASCII byte, where one utf8.Valid call decides between the plain escape
-// path and U+FFFD substitution — so the widened predicate costs the pure-ASCII
-// common case only an extra OR per SIMD block over IndexEscape.
+// IndexEscapeNonASCII returns the index of the first byte that JSON string encoding must
+// escape (see IndexEscape) or that is not ASCII, or len(b) if there is none.
 func IndexEscapeNonASCII(b []byte) int { return indexEscapeNonASCII(b) }

@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// firstStructural is the definition structuralMask has to answer to: the byte
-// loop indexStructuralScalar walks, over one eight-byte word.
+// firstStructural is what structuralMask must agree with, as a byte loop over one word.
 func firstStructural(b [8]byte) int {
 	for i, c := range b {
 		switch c {
@@ -26,17 +25,9 @@ func wordOf(b [8]byte) uint64 {
 	return w
 }
 
-// TestStructuralMaskMatchesByteScan pins the one property every caller uses:
-// the LOWEST flagged lane is the first structural byte, or there is none. A
-// higher lane may be flagged by a borrow out of a matching lane, so the mask as
-// a whole is not compared — only TrailingZeros64 of it, which is what
-// indexStructuralAt takes.
-//
-// The exhaustive part walks every byte value through every lane against a
-// filler chosen to be adjacent to a match in exactly the ways a borrow can
-// exploit: 0x00 and 0x01 (the lanes a borrow chain runs through), the four
-// bracket-adjacent letters the cheap-but-approximate single-cube test would
-// have claimed, and the bytes one away from each target.
+// TestStructuralMaskMatchesByteScan pins that the lowest flagged lane is the first structural
+// byte. A borrow may flag higher lanes falsely, so only TrailingZeros64 of the mask is
+// compared. The fillers are bytes a borrow or an approximate test would mistake for a match.
 func TestStructuralMaskMatchesByteScan(t *testing.T) {
 	fillers := []byte{0x00, 0x01, 'a', ' ', 0x7f, 'Y', '_', 'y', 0xff, ':', ',', '0', '9', 0x21, 0x23, 0x5a, 0x5c, 0x5e, 0x7a, 0x7c, 0x7e}
 	for _, f := range fillers {
@@ -51,8 +42,7 @@ func TestStructuralMaskMatchesByteScan(t *testing.T) {
 			}
 		}
 	}
-	// Two matches in one word, at every pair of lanes, for every pair of
-	// targets: the lower one must win however the borrows fall.
+	// Two matches in one word: the lower must win however the borrows fall.
 	targets := []byte{'"', '[', ']', '{', '}'}
 	for _, t1 := range targets {
 		for _, t2 := range targets {
@@ -95,9 +85,8 @@ func checkMask(t *testing.T, b [8]byte) {
 	}
 }
 
-// TestIndexStructuralAtMatchesScalar drives the real entry point across the
-// prescan's word boundaries and past them into the assembly, at every start
-// offset, against the byte loop it replaced.
+// TestIndexStructuralAtMatchesScalar runs the entry point across the prescan's word
+// boundaries and into the assembly, at every start offset.
 func TestIndexStructuralAtMatchesScalar(t *testing.T) {
 	r := rand.New(rand.NewSource(11))
 	fill := []byte("0123456789 abcdefghij:,.eE+-_yY\x7f\xff")
@@ -107,8 +96,6 @@ func TestIndexStructuralAtMatchesScalar(t *testing.T) {
 		for i := range buf {
 			buf[i] = fill[r.Intn(len(fill))]
 		}
-		// Sprinkle structural bytes so every distance from 0 to well past the
-		// prescan is exercised.
 		for k := 0; k < r.Intn(4); k++ {
 			buf[r.Intn(n)] = []byte{'"', '[', ']', '{', '}'}[r.Intn(5)]
 		}

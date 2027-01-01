@@ -9,8 +9,7 @@ import (
 	"github.com/JohanLindvall/lightning/example"
 )
 
-// The document both examples decode. The "debug" member has no field in Event,
-// so it is skipped, exactly as encoding/json skips it.
+// "debug" has no field in Event, so it is skipped, as encoding/json skips it.
 var data = []byte(`{
 	"id": 42,
 	"kind": "deploy",
@@ -19,9 +18,8 @@ var data = []byte(`{
 	"debug": {"trace": [1, 2, 3]}
 }`)
 
-// eventStd has Event's fields and none of its methods, so encoding/json decodes
-// it by reflection instead of handing the bytes to the generated UnmarshalJSON.
-// It is the baseline the generated decoder is checked against.
+// eventStd has Event's fields but not its methods, so encoding/json decodes it by
+// reflection.
 type eventStd example.Event
 
 // Example decodes a document through the generated method and checks the result
@@ -33,8 +31,7 @@ func Example() {
 	}
 	fmt.Println(e.ID, e.Kind, e.At.Format(time.RFC3339), e.Tags)
 
-	// The generated method makes Event a json.Unmarshaler, so json.Unmarshal
-	// calls it with no change at the call site.
+	// json.Unmarshal calls the generated method too.
 	var viaUnmarshal example.Event
 	if err := json.Unmarshal(data, &viaUnmarshal); err != nil {
 		panic(err)
@@ -54,9 +51,8 @@ func Example() {
 	// same as encoding/json: true
 }
 
-// Example_allocations counts the heap allocations of one decode. It has no
-// Output section — the standard library's count changes between Go versions —
-// so go test only compiles it; run it on pkg.go.dev to see the numbers.
+// Example_allocations counts the heap allocations of one decode. It has no Output section
+// because the standard library's count changes between Go versions.
 func Example_allocations() {
 	lightning := testing.AllocsPerRun(100, func() {
 		var e example.Event

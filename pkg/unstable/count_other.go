@@ -4,13 +4,11 @@ package unstable
 
 import "bytes"
 
-// countKernel is the presize scan: the first ']' in data[i:] (rb, its offset
-// from i, or -1) and the number of c bytes before it — or, with hint, the
-// element count CountArrayScalars wants: the commas plus one clamped to what
-// the span can hold, or for a span with no comma 1 or 0 by whether it holds a
-// byte above 0x20 (this library's whitespace rule, the one SkipWS applies
-// between tokens). amd64 does this in one assembly pass; here it is the two
-// vectorized runtime scans the counters always made.
+// countKernel is the presize scan: the first ']' in data[i:] (rb, its offset from i, or
+// -1) and the number of c bytes, ',' or '{', before it. With hint, n is instead the
+// element count CountArrayScalars wants: the commas plus one, clamped to what the span
+// can hold, or for a span with no comma 1 or 0 by whether it holds a byte above 0x20 (not
+// whitespace, by SkipWS's rule).
 func countKernel(data []byte, i int, c byte, hint bool) (rb, n int) {
 	if uint(i) >= uint(len(data)) {
 		return -1, 0
@@ -42,7 +40,5 @@ func countKernel(data []byte, i int, c byte, hint bool) (rb, n int) {
 	return rb, 0
 }
 
-// The two bytes the presize counters count, as the one-byte slices
-// bytes.Count takes.
 var commaByte = []byte{','}
 var openBraceByte = []byte{'{'}

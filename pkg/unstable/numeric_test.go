@@ -13,10 +13,9 @@ func TestParseFloatShapes(t *testing.T) {
 		"12e2":   1200,
 		"12E2":   1200,
 		"1.5e-1": 0.15,
-		// Outside the Clinger exponent range [-22, 22] but an exact (<= 19 digit)
-		// mantissa: Eisel-Lemire's.
+		// Exponent outside Clinger's [-22, 22] but an exact mantissa: Eisel-Lemire's.
 		"1e-23": 1e-23,
-		// What Eisel-Lemire declines, strconv's.
+		// Eisel-Lemire declines; strconv's.
 		"1e23":                 1e23,                 // exactly halfway
 		"12345678901234567890": 12345678901234567890, // more than 19 digits
 	} {

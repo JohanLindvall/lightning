@@ -2,14 +2,12 @@
 
 package unstable
 
-// floatRunBodies and validRunBodies are empty: there are no number kernels
-// here, and the batch readers and SkipValueStrict never call the stubs.
+// There are no number kernels here.
 func floatRunBodies() []kernelBody { return nil }
 
 func validRunBodies() []kernelBody { return nil }
 
-// restoreKernels has nothing to restore beyond the flags the tests switch
-// off, which are false here to begin with.
+// restoreKernels restores the flags the tests switch off.
 func restoreKernels() {
 	useFloatRun, useFloatRunLong = floatRunHost, floatRunLongHost
 	useValidRun, useValidPoints = validRunHost, validPointsHost

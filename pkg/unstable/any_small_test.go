@@ -59,8 +59,8 @@ func TestDecodeValueArrayBoundaries(t *testing.T) {
 					if err != nil || end != start+len(input) {
 						t.Fatalf("end=%d err=%v, want end=%d", end, err, start+len(input))
 					}
-					// Output owns its strings and backings, including values buffered
-					// while another array is decoded recursively.
+					// The output must own its strings and backings, including values buffered while
+					// another array is decoded recursively.
 					clear(padded)
 					if !reflect.DeepEqual(got, want) {
 						t.Fatalf("decoded value differs from encoding/json")

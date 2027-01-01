@@ -7,20 +7,14 @@ import (
 	"testing"
 )
 
-// validRunHost and validPointsHost are the host's useValidRun and
-// useValidPoints, which the tests flip to run the scalar walk and every body —
-// never turning on one the CPU lacks (validRunBodies lists them).
+// The host's dispatch flags: a test must never turn on a walk the CPU lacks.
 var validRunHost, validPointsHost = useValidRun, useValidPoints
 
-// validRunOff turns both validation walks off, flat and ring, for a reference
-// run of the scalar walk.
+// validRunOff selects the scalar walk for a reference run.
 func validRunOff() { useValidRun, useValidPoints = false, false }
 
-// validNumbers draws array elements from both sides of validNumberRun's line:
-// plain decimals it passes over, and everything it must hand back to the
-// scalar walk — which then decides, accepting some (an exponent, a '+', a
-// bare or leading '.', a number too long for its window) and rejecting others
-// (a double sign, a lone '-', an overflow, a stray byte).
+// validNumbers holds plain decimals, which validNumberRun passes over, and elements it must
+// hand back to the scalar walk, some valid and some not.
 var validNumbers = []string{
 	"0", "-0", "7", "-12", "1234567", "0.5", "-0.25", "3.14159265358979", "-65.613616999999977",
 	"43.420273000000009", "00012", "-007.50", "123456789012345678901234567890",
@@ -61,11 +55,8 @@ func genValidArray(rng *rand.Rand, count int, bad bool) string {
 	return b.String()
 }
 
-// TestValidNumberRunMatchesScalar holds SkipValueStrict with the numeric-array
-// walk to itself without it, over generated documents: arrays of every number
-// shape and separator, well-formed and not, at the top level, nested in
-// objects and in arrays, followed by more document, and truncated at every
-// length for a share of them. The offset and the error must agree exactly.
+// TestValidNumberRunMatchesScalar holds SkipValueStrict to itself without the numeric-array
+// walk, offset and error, over generated documents, some truncated.
 func TestValidNumberRunMatchesScalar(t *testing.T) {
 	if len(validRunBodies()) == 0 {
 		t.Skip("no numeric-array validation kernel on this machine")
@@ -111,10 +102,8 @@ func TestValidNumberRunMatchesScalar(t *testing.T) {
 			}
 		}
 	}
-	// Coordinate rings, the shape validPointsRun walks: compact and
-	// pretty-printed, regular and odd (nulls, wrong lengths, exponents,
-	// strays), nested in a polygon and followed by more document, and a ring
-	// whose points would sit one level past MaxDepth.
+	// Coordinate rings, regular and odd, nested in a polygon and followed by more document,
+	// and a ring whose points would sit one level past MaxDepth.
 	for it := 0; it < 4000; it++ {
 		odd := rng.Intn(3) == 0
 		sep := []string{",", ", ", ",\n        ", " , ", ",\n" + strings.Repeat(" ", 70)}[rng.Intn(5)]
@@ -128,6 +117,19 @@ func TestValidNumberRunMatchesScalar(t *testing.T) {
 			}
 		}
 	}
+	// Near-valid soup: a mostly valid mix of numbers and points, then a few random bytes.
+	const alphabet = "0123-.,[] "
+	for it := 0; it < 60000; it++ {
+		doc := []byte("[")
+		for size := 1 + rng.Intn(150); len(doc) < size; {
+			doc = append(doc, []string{"1,", "-2.5,", "[3],", "[4, 5.5],", "6 ,", "0.25,", "          ,7,"}[rng.Intn(7)]...)
+		}
+		doc = append(doc, "8]]"...)
+		for k := rng.Intn(4); k > 0; k-- {
+			doc[1+rng.Intn(len(doc)-1)] = alphabet[rng.Intn(len(alphabet))]
+		}
+		check(string(doc) + strings.Repeat(" ", 64))
+	}
 	for _, shape := range []string{"canada", "geometry", "citylots"} {
 		check(string(pointRing(shape, 300)))
 	}
@@ -135,8 +137,10 @@ func TestValidNumberRunMatchesScalar(t *testing.T) {
 	check(deep + strings.Repeat(" ", 64))
 	check(strings.Repeat("[", MaxDepth-2) + "[[1,2],[3,4]]" + strings.Repeat("]", MaxDepth-2) + strings.Repeat(" ", 64))
 
-	// Every element shape alone, and next to a long decimal run, at every
-	// offset within a window.
+	check(strings.Repeat("[", MaxDepth) + "1,[2]" + strings.Repeat("]", MaxDepth) + strings.Repeat(" ", 64))
+	check(strings.Repeat("[", MaxDepth-1) + "1,[2],3" + strings.Repeat("]", MaxDepth-1) + strings.Repeat(" ", 64))
+
+	// Every element shape, alone and after a long decimal run, at every offset in a window.
 	for _, num := range validNumbers {
 		for pad := 0; pad < 70; pad++ {
 			check("[" + strings.Repeat(" ", pad) + num + "]" + strings.Repeat(" ", 64))
@@ -145,9 +149,8 @@ func TestValidNumberRunMatchesScalar(t *testing.T) {
 	}
 }
 
-// BenchmarkValidNumbers is SkipValueStrict over the number shapes the corpus
-// validates: a flat array of decimals (numbers), coordinate rings of short and
-// long points (canada, geometry), and short arrays inside objects (marine_ik).
+// BenchmarkValidNumbers runs SkipValueStrict over flat arrays, coordinate rings, and short
+// arrays inside objects.
 func BenchmarkValidNumbers(b *testing.B) {
 	for _, sh := range []struct{ name, doc string }{
 		{"flat", "[" + strings.Repeat("0.0636837780476,", 3999) + "0.0636837780476]"},
@@ -167,10 +170,8 @@ func BenchmarkValidNumbers(b *testing.B) {
 	}
 }
 
-// TestValidNumberRunTakesArrays is the differential's premise: on arrays of
-// plain decimals with a window's worth of input after them, the walk itself
-// must pass over every element and close the array — a walk that handed every
-// element back would pass TestValidNumberRunMatchesScalar untouched.
+// TestValidNumberRunTakesArrays pins that the walk itself closes arrays of plain decimals.
+// One that handed every element back would pass the differential.
 func TestValidNumberRunTakesArrays(t *testing.T) {
 	if len(validRunBodies()) == 0 {
 		t.Skip("no numeric-array validation kernel on this machine")
@@ -194,11 +195,27 @@ func TestValidNumberRunTakesArrays(t *testing.T) {
 	}
 }
 
-// TestValidPointsRunTakesRings is the ring walk's premise, as
-// TestValidNumberRunTakesArrays is the flat walk's: on rings of regular points
-// with a window's worth of input after them it must take every point that fits
-// a window from its '[' — resuming after any that does not, which is the only
-// point it may hand back — and reach the ring's ']' itself.
+// TestValidNumberRunResumes pins that the walk hands back at the element it cannot take, not
+// at the array's start.
+func TestValidNumberRunResumes(t *testing.T) {
+	if len(validRunBodies()) == 0 {
+		t.Skip("no numeric-array validation kernel on this machine")
+	}
+	defer restoreKernels()
+	for _, body := range validRunBodies() {
+		body.use()
+		for n := 1; n < 60; n++ {
+			arr := "[" + strings.Repeat("1.5,", n)
+			data := []byte(arr + "1e5,2]" + strings.Repeat(" ", 64))
+			if p, closed := validNumberRun(data, 1); closed != 0 || p != len(arr) {
+				t.Fatalf("%s: after %d numbers: p=%d closed=%d, want %d", body.name, n, p, closed, len(arr))
+			}
+		}
+	}
+}
+
+// TestValidPointsRunTakesRings is the same for the ring walk, which may hand back only points
+// that do not fit a window from their '['.
 func TestValidPointsRunTakesRings(t *testing.T) {
 	if len(validRunBodies()) == 0 {
 		t.Skip("no coordinate-ring validation walk on this machine")

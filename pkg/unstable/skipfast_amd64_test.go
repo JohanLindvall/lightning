@@ -4,9 +4,8 @@ package unstable
 
 import "testing"
 
-// TestSkipBlocksVariants differentially tests every skip implementation this
-// machine has — the AVX-512 loop, the AVX2 loop, and the Go maskBlock loop —
-// against the scalar oracle (see testSkipVariantCorpus).
+// TestSkipBlocksVariants tests every skip implementation the host has (AVX-512, AVX2 and the
+// Go maskBlock loop) against the scalar oracle.
 func TestSkipBlocksVariants(t *testing.T) {
 	if !useSkipBlocks {
 		t.Skip("no assembly skip loop on this machine")
@@ -34,9 +33,7 @@ func TestSkipBlocksVariants(t *testing.T) {
 	}
 }
 
-// BenchmarkSkipBlocksVariant pits the AVX2 and AVX-512 whole-loop forms (and
-// the Go maskBlock loop) against each other on the standard skip shapes, to
-// decide whether the AVX-512 variant earns its gate.
+// BenchmarkSkipBlocksVariant compares the AVX2, AVX-512 and Go maskBlock loops.
 func BenchmarkSkipBlocksVariant(b *testing.B) {
 	if !useSkipBlocks {
 		b.Skip("no assembly skip loop")
@@ -79,27 +76,23 @@ func BenchmarkSkipBlocksVariant(b *testing.B) {
 	}
 }
 
-// TestArrayEndAtVariants drives the growth estimate's forward container scan
-// through each of its three arms — the whole-loop assembly, the Go block loop,
-// and the scalar element walk — by flipping the same dispatch flags
-// TestSkipBlocksVariants does. Without this the scalar arm never runs on a
-// machine with AVX2, which is every machine this corpus is measured on.
+// TestArrayEndAtVariants covers both amd64 arms of the growth estimate's container scan, the
+// assembly loop and the Go block loop.
 func TestArrayEndAtVariants(t *testing.T) {
-	sb, fs := useSkipBlocks, fastSkipAvail
-	defer func() { useSkipBlocks, fastSkipAvail = sb, fs }()
+	sb := useSkipBlocks
+	defer func() { useSkipBlocks = sb }()
 	for _, v := range []struct {
-		name             string
-		blocks, fastSkip bool
+		name   string
+		blocks bool
 	}{
-		{"asm", sb, fs},
-		{"goloop", false, fs},
-		{"scalar", false, false},
+		{"asm", true},
+		{"goloop", false},
 	} {
 		if v.blocks && !sb {
 			continue // no assembly on this host
 		}
 		t.Run(v.name, func(t *testing.T) {
-			useSkipBlocks, fastSkipAvail = v.blocks, v.fastSkip
+			useSkipBlocks = v.blocks
 			checkArrayEndAt(t)
 		})
 	}

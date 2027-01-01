@@ -2,13 +2,11 @@
 
 package unstable
 
-// useIntRun is false where there is no SIMD integer-run kernel; the batch
-// loops never call parseIntRun then.
+// There is no SIMD integer kernel here, so the stub below is never called.
 var useIntRun = false
 
 func parseIntRun(data []byte, i int, out []int64) (n, p, closed int) {
 	return 0, i, 0
 }
 
-// intRunMinSlots is unused where there is no kernel.
 const intRunMinSlots = 1

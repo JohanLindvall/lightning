@@ -7,12 +7,9 @@ import (
 	"testing"
 )
 
-// TestAssemblyStaysInBounds runs every arm64 scanner body — NEON and, where
-// the core has it, SVE2 — over buffers flush against a guard page at their end
-// and at their start, at every length up to 300, clean (so each scan runs to
-// the end) and with a match in the last byte; and the presize count and the
-// container skip, whose final < 64 bytes are the buffer's LAST 64 read as an
-// overlapping block, over buffers with no ']' or no close at all.
+// TestAssemblyStaysInBounds runs every arm64 scanner body over buffers flush against a guard
+// page at either end, without a match and with one in the last byte. The presize count and the
+// container skip read the buffer's last 64 bytes as an overlapping block.
 func TestAssemblyStaysInBounds(t *testing.T) {
 	page := guardedPage(t)
 	savedSVE, savedB := useSVE2, useSkipBlocks
@@ -55,8 +52,7 @@ func TestAssemblyStaysInBounds(t *testing.T) {
 					_, _ = countBeforeClose(b, i, ',')
 					_, _ = countKernel(b, i, ',', true)
 				}
-				// The container skip over an unterminated container, so the
-				// block loop scans to the end and takes the tail block.
+				// An unterminated container, so the block loop reaches the tail block.
 				if n >= 2 {
 					for k := range b {
 						b[k] = 'a'
@@ -77,15 +73,10 @@ func TestAssemblyStaysInBounds(t *testing.T) {
 	}
 }
 
-// TestNumberKernelsStayInBounds runs the integer- and float-array kernels —
-// the flat walk, the points walk and both validation walks — over arrays
-// flush against a guard page at their end (unterminated, so each walk runs
-// until its block check stops it) and at their start, from every start
-// position within reach of the end. The float walk loads sixteen bytes at a
-// number's first digit anywhere in a 64-byte block and sixteen ending at its
-// last byte, so each is a claim that the 80-byte block check covers the
-// farthest byte a conversion touches (and that the second load never reaches
-// before the block).
+// TestNumberKernelsStayInBounds runs the number kernels over unterminated arrays flush
+// against a guard page at either end, from every start within reach of the end. The 80-byte
+// block check must cover the farthest byte loaded, and the load ending at a number's last
+// byte must not start before the buffer.
 func TestNumberKernelsStayInBounds(t *testing.T) {
 	page := guardedPage(t)
 	patterns := []string{
@@ -94,9 +85,8 @@ func TestNumberKernelsStayInBounds(t *testing.T) {
 		"-65.613616999999977,43.420273000000009,1234567890.123456789,",
 		"[-65.613616999999977,43.420273000000009],[1.5, 2],",
 		"[1.5,-2.25]" + strings.Repeat(" ", 70) + ",", // a separator windows away
-		// A number late in its block behind whitespace, and one that closes
-		// the array: the elements the 80-byte bound exists for, a gather at a
-		// first digit near lane 63.
+		// What the 80-byte bound is for: a load at a first digit near lane 63. Also an element
+		// closing the array.
 		"1.5," + strings.Repeat(" ", 45) + "-2.25," + strings.Repeat("\n", 57) + "3]",
 		strings.Repeat(" ", 58) + "12345678.9012345,",
 	}

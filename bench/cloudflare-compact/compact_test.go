@@ -6,10 +6,8 @@ import (
 	"testing"
 )
 
-// TestCompactDecode guards the //lightning:compact decoder: on whitespace-free
-// (between-token) input it must agree with encoding/json, it must still tolerate
-// surrounding whitespace (the wrapper keeps its leading/trailing SkipWS), and it
-// is expected to reject inter-token whitespace — the contract the tag asserts.
+// TestCompactDecode pins the //lightning:compact contract: whitespace around the document
+// is tolerated, whitespace between tokens is not.
 func TestCompactDecode(t *testing.T) {
 	t.Run("matches stdlib", func(t *testing.T) {
 		var got, want Benchmark
@@ -35,8 +33,6 @@ func TestCompactDecode(t *testing.T) {
 
 	t.Run("rejects inter-token whitespace", func(t *testing.T) {
 		var v Benchmark
-		// A space after the first key's colon is between-token whitespace, which
-		// the compact decoder is permitted to reject.
 		if err := v.UnmarshalJSON([]byte(`{"EventTimestampMs": 1}`)); err == nil {
 			t.Fatal("expected the compact decoder to reject inter-token whitespace")
 		}

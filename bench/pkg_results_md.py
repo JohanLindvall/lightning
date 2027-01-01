@@ -17,8 +17,7 @@ with open(src) as f:
 meta = [l[1:].strip() for l in lines if l.startswith("#") and l[1:].strip()]
 meta = [m for m in meta if m.lower().startswith(("generated", "go "))]
 
-# Surface the processor model (Go prints a `cpu:` line) and the core count (the
-# GOMAXPROCS suffix on benchmark names, e.g. `...-16`) at the top of the summary.
+# The CPU model and core count (the GOMAXPROCS suffix of benchmark names).
 cpu, cores = "", ""
 for l in lines:
     if not cpu and l.startswith("cpu:"):
@@ -27,8 +26,7 @@ for l in lines:
         m = re.match(r"Benchmark\S+?-(\d+)\s", l)
         if m:
             cores = m.group(1)
-# Prefer the cpuid-detected brand string: Go's `cpu:` line is "unknown" on arm64,
-# where cpuid still reports a real model (e.g. "Apple M2").
+# Go's `cpu:` line is "unknown" on arm64, where cpuid still reports a model.
 if cpu_override and (not cpu or cpu.lower() == "unknown"):
     cpu = cpu_override
 if cpu or cores:
@@ -46,9 +44,7 @@ row = re.compile(
     r"(?:\s+(\d+)\s*allocs/op)?"
 )
 
-# One group per top-level benchmark name (the part before the first '/'); each
-# sub-benchmark becomes a row keyed by the remaining "case" path. Groups are kept
-# in first-seen order so the markdown mirrors the run order.
+# One group per top-level benchmark, in run order, with a row per sub-benchmark.
 groups = {}
 order = []
 curpkg = None

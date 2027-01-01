@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-// Small containers are the shape every walker over an array of records skips,
-// and the shape BenchmarkSkipContainer's 300-member documents do not measure:
-// there the block loop's prologue is amortized over dozens of blocks, here it
-// is the whole cost. Each document is padded past the value so the 64-byte
-// block path is reachable, which is what a real walk sees.
+// smallShapes are containers so small that the block loop's prologue is the whole cost. Each
+// is padded past the value so that the 64-byte block path is reachable.
 func smallShapes() []struct {
 	name string
 	data []byte
@@ -44,12 +41,8 @@ func BenchmarkSkipSmall(b *testing.B) {
 	}
 }
 
-// BenchmarkSkipSmallAtEnd is the same shapes at the END of their buffer, the
-// way the last element of every array and the last unknown member of every
-// document sits: 96 bytes of whitespace in front (so the buffer holds a block)
-// and nothing after. The close is then in the buffer's final < 64 bytes, which
-// the padded form above never reaches — it is what skipBlocksTakesTail is
-// about.
+// BenchmarkSkipSmallAtEnd puts the same shapes at the end of their buffer, so that the close
+// is in the final < 64 bytes (skipBlocksTakesTail).
 func BenchmarkSkipSmallAtEnd(b *testing.B) {
 	lead := bytes.Repeat([]byte(" "), 96)
 	for _, s := range smallShapes() {
@@ -69,9 +62,7 @@ func BenchmarkSkipSmallAtEnd(b *testing.B) {
 	}
 }
 
-// BenchmarkSkipSmallScalar is the same shapes through the scalar bracket
-// balance (skipContainer), the path SkipValue's probe declines to use
-// for them, so the two can be compared at the same document.
+// BenchmarkSkipSmallScalar runs the same shapes through skipContainer, for comparison.
 func BenchmarkSkipSmallScalar(b *testing.B) {
 	for _, s := range smallShapes() {
 		s := s

@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// TestCountArrayElements covers the SkipValue-based element counter: nested
-// arrays, strings with structural bytes inside, objects, whitespace, and the
-// malformed/empty cases that must return 0 (so the caller falls back to append).
+// TestCountArrayElements also pins that malformed and empty input returns 0, so the caller
+// falls back to append.
 func TestCountArrayElements(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -30,7 +29,7 @@ func TestCountArrayElements(t *testing.T) {
 		{``, 0},       // empty input
 	}
 	for _, tt := range tests {
-		// The caller positions i at '[' (after its own SkipWS); mirror that.
+		// The caller positions i at '['.
 		i := 0
 		for i < len(tt.in) && (tt.in[i] == ' ' || tt.in[i] == '\t') {
 			i++
@@ -41,11 +40,8 @@ func TestCountArrayElements(t *testing.T) {
 	}
 }
 
-// TestCountArrayObjects covers the cheap counter for arrays of bracket-free
-// objects (number/bool fields only): it finds the array's ']' and counts the
-// '{' before it. The generator only emits it for structs it has proved hold no
-// string/array field, so brace-free element JSON is the contract; a miscount on
-// other input is harmless (it only mis-sizes a presize hint).
+// TestCountArrayObjects covers the counter for arrays of objects without string or array
+// fields, which the generator guarantees. A miscount only mis-sizes a presize hint.
 func TestCountArrayObjects(t *testing.T) {
 	tests := []struct {
 		in   string
@@ -71,21 +67,14 @@ func TestCountArrayObjects(t *testing.T) {
 	}
 }
 
-// TestDecodeValueCompact checks the compact dynamic-decode path: on whitespace-
-// free input it must agree with DecodeValue (objects, arrays, and nesting), and
-// it still tolerates leading whitespace at the value itself (only inter-token
-// whitespace is assumed absent).
-
-// Past the sample the count is an estimate, which must come out at the true
-// count or a little over for uniform elements: one short makes the decoder grow
-// the slice it just presized. Elements that are arrays themselves hold the ']'
-// the estimate takes for the end of a flat array.
+// Past the sample the count is an estimate. It must not fall short for uniform elements, or
+// the decoder regrows the slice it just presized. Elements that are arrays hold the ']' the
+// estimate takes for the end of a flat array.
 func TestCountArrayElementsEstimate(t *testing.T) {
 	for _, elem := range []string{`"abc"`, `{"a":1}`, `[1,2]`, `[[1],[2]]`, `["]"]`, `[]`} {
 		for _, n := range []int{65, 100, 1000, 5000} {
 			for _, sep := range []string{",", " ,\n  "} {
 				doc := "[" + strings.Repeat(elem+sep, n-1) + elem + "]"
-				// What follows the array must not count towards it.
 				got := CountArrayElements([]byte(doc+`,"next":[[1],[2],[3]]}`), 0)
 				if got < n || got > n+n/4+2 {
 					t.Errorf("%d x %s (sep %q): estimate %d", n, elem, sep, got)

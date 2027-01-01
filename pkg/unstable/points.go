@@ -2,21 +2,13 @@ package unstable
 
 import "unsafe"
 
-// DecodeFloat64Points decodes the JSON array at data[i] of fixed-size numeric
-// arrays — a ring of coordinate points, [][2]float64 or [][3]float64, the
-// shape of every GeoJSON document (canada, large-json) — into *out. T must be
-// an array of float64; the generator routes only [][N]float64 fields here.
+// DecodeFloat64Points decodes the JSON array at data[i] of fixed-size numeric arrays into
+// *out. T must be an array of float64.
 //
-// It is the generated decoder for such a slice, element for element (the
-// same reset, the same first-append capacity hint and growth, each point
-// through DecodeFloat64Array, the same errors and the same partial result on
-// one), with one addition: where a point begins, the SIMD kernel's points
-// walk (parseFloatPoints, the VBMI body) takes as many points as it can in
-// one call, straight into the slice's spare slots. The generated form made a
-// Go call, an append and a kernel call per point, and on canada those were a
-// third of what was left once the numbers themselves were cheap. A point the
-// walk does not take — a null, a point of the wrong length, a number it does
-// not convert — is decoded here exactly as before, and the walk resumes after.
+// Its results, errors, partial results and slice growth are those of the generated
+// decoder for such a slice, with one addition: the SIMD walk (parseFloatPoints) writes as
+// many points as it can into the slice's spare capacity. A point it declines is decoded
+// here, and the walk resumes after it.
 func DecodeFloat64Points[T any](out *[]T, data []byte, i int) (int, error) {
 	var zero T
 	n := int(unsafe.Sizeof(zero) / 8)
@@ -34,12 +26,8 @@ func DecodeFloat64Points[T any](out *[]T, data []byte, i int) (int, error) {
 	if closed || err != nil {
 		return i, err
 	}
-	// run counts down to off on unproductive calls of the walk, the batch slice
-	// readers' rule (see decodeFloat64Slice): a ring it cannot take costs one
-	// call, and a ring it has been taking survives a refusal at the first point
-	// of a later call, which on canada, before the kernel refined its
-	// Eisel-Lemire products, sent 8,573 of 55,563 points through the per-point
-	// path. The point a productive call stopped at is decoded here.
+	// run is a strike counter: an array the walk cannot take costs one call, and after a
+	// productive call one refusal is forgiven.
 	run := 0
 	if useFloatRunLong {
 		run = 1
@@ -75,8 +63,8 @@ func DecodeFloat64Points[T any](out *[]T, data []byte, i int) (int, error) {
 	}
 }
 
-// spareSlot returns s with room for an element, growing as the generated slice
-// decoders do.
+// spareSlot returns s with room for an element, growing as the generated slice decoders
+// do.
 func spareSlot[T any](s []T) []T {
 	if s == nil {
 		var zero T

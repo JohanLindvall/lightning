@@ -25,9 +25,8 @@ DATA irSpace<>+16(SB)/8, $0x2020202020202020
 DATA irSpace<>+24(SB)/8, $0x2020202020202020
 GLOBL irSpace<>(SB), RODATA|NOPTR, $32
 
-// The three fold weights. Bytes (10,1) pair digits into two-digit words,
-// words (100,1) pair those into four-digit dwords, and after PACKUSDW words
-// (10000,1) pair those into the eight-digit value.
+// The fold weights: bytes (10,1) pair digits into words, words (100,1) pair those into
+// four-digit dwords, and after PACKUSDW words (10000,1) pair those into the value.
 DATA irW10<>+0(SB)/8, $0x010a010a010a010a
 DATA irW10<>+8(SB)/8, $0x010a010a010a010a
 GLOBL irW10<>(SB), RODATA|NOPTR, $16
@@ -40,13 +39,10 @@ DATA irW1e4<>+0(SB)/8, $0x0001271000012710
 DATA irW1e4<>+8(SB)/8, $0x0001271000012710
 GLOBL irW1e4<>(SB), RODATA|NOPTR, $16
 
-// irCtrl holds the fold's PSHUFB control for each digit count L (entry L at
-// byte 16*L): the eight bytes loaded from the digit start hold the L digits in
-// their first L lanes, and the control moves them to the top of the low eight
-// lanes with zeros in front (0x80 zeroes a lane) and zeroes the upper eight, so
-// the fixed-weight folds read an eight-digit number with leading zeros and the
-// last fold's upper dword is zero — the low quadword IS the int64, stored with
-// one VMOVQ.
+// irCtrl holds FOLD's PSHUFB control for each digit count L, at byte 16*L. It
+// right-aligns the first L of the eight bytes loaded in the low eight lanes, with zeros
+// in front (0x80 zeroes a lane), and zeroes the upper eight, so the fold's low quadword
+// is the int64.
 DATA irCtrl<>+0(SB)/8, $0x8080808080808080
 DATA irCtrl<>+8(SB)/8, $0x8080808080808080
 DATA irCtrl<>+16(SB)/8, $0x0080808080808080
@@ -67,9 +63,8 @@ DATA irCtrl<>+128(SB)/8, $0x0706050403020100
 DATA irCtrl<>+136(SB)/8, $0x8080808080808080
 GLOBL irCtrl<>(SB), RODATA|NOPTR, $144
 
-// CLASSIFY builds the window's three 64-bit lane masks from Y0 (bytes 0-31)
-// and Y1 (32-63): R11 = NOT a digit, R12 = a comma, R13 = NOT whitespace
-// (<= 0x20). The two NOT masks are what the walk counts trailing zeros of.
+// CLASSIFY builds the window's three 64-bit lane masks from Y0 (bytes 0-31) and Y1
+// (32-63): R11 = not a digit, R12 = a comma, R13 = not whitespace (<= 0x20).
 #define CLASSIFY \
 	VPSUBB    Y4, Y0, Y2   \
 	VPMINUB   Y5, Y2, Y3   \
@@ -98,8 +93,8 @@ GLOBL irCtrl<>(SB), RODATA|NOPTR, $144
 	NOTQ      R11          \
 	NOTQ      R13
 
-// FOLD parses the L digits (AX = L, 1..8) starting at window lane CX and
-// stores the value at out[R10]; AX is clobbered.
+// FOLD parses the L digits (AX = L, 1..8) at window lane CX and stores the value at
+// out[R10]. AX is clobbered.
 #define FOLD \
 	VMOVQ      (SI)(CX*1), X2   \
 	VPSUBB     X4, X2, X2       \
@@ -114,38 +109,21 @@ GLOBL irCtrl<>(SB), RODATA|NOPTR, $144
 
 // func parseIntRunAVX2(data []byte, i int, out []int64) (n, p, closed int)
 //
-// Parses as many "ws* digits{1..8} ws* ','" groups as it can from data[i:],
-// one int64 per group into out, and also the array's last element when it is
-// terminated by ']' (closed = 1, p at the ']'). Stops, with p at the start of
-// the unconsumed element (its leading whitespace possibly skipped) or right
-// after the last consumed comma, when: fewer than 72 bytes remain from the
-// window, out is full, or an element is not shaped like that (a sign, null, a
-// fraction or exponent, 9+ digits, a missing comma, an empty element). Every
-// stop position is a state the scalar loop resumes from, so the values and
-// every error come from the same code as before.
+// Parses as many "ws* digits{1..8} ws* ','" groups as it can from data[i:], and the
+// array's last element when a ']' ends it (closed = 1, p at the ']'). It stops when fewer
+// than 72 bytes remain from the window (FOLD loads 8 bytes at any of its 64 lanes), when
+// out is full, or at an element of any other shape. p is then the start of the unconsumed
+// element, its leading whitespace possibly skipped, or just past the last consumed comma:
+// always a state the scalar loop resumes from.
 //
-// The walk is over 64-byte WINDOWS stepped at a fixed 48 bytes, the shape the
-// arm64 kernel took for the same reason: the previous form reclassified a
-// 16-byte block at whatever element straddled its end, which put every block's
-// load on the cursor's dependency chain and cost mesh's ", "-separated
-// four-digit elements 14.5 cycles each (mesh_pretty's newline-and-indent ones
-// straddled on every element). A fixed stride makes the next window's address
-// independent of the walk. Elements are consumed while their comma is in the
-// window; if the last one consumed ends in the window's final 16 bytes the
-// window steps by 48, and otherwise (a region longer than 16 bytes, or the
-// array's end) the element is finished in place or the window restarts at it.
+// Elements are consumed while their comma is in the 64-byte window, and the next window
+// starts after the last of them. A cursor left in the first 48 bytes is at the array's last
+// element, finished in place, or at one that runs past the window.
 //
-// Within a window the commas are walked with TZCNT/BLSR, so the loop-carried
-// chain is one BLSR — whose zero flag also closes the loop — and each
-// element's digit count and whitespace checks hang off the comma position,
-// not off the previous element's digits. The fold loads
-// the element's eight bytes from memory at its first digit, so it needs no
-// window register either.
-//
-// Registers: R14 data base, DI the last window start with 72 bytes, SI the
-// window, CX the cursor b (then s) in it, R8/R9 out base/len, R10 values
-// written, R11/R12/R13 the window masks, R15 irCtrl, BX the comma, DX e, AX
-// temporaries. Y4-Y7 and X8-X10 hold the constants.
+// Registers: R14 data base, DI the last window start with 72 bytes, SI the window, CX the
+// cursor b (then s) in it, R8/R9 out base/len, R10 values written, R11/R12/R13 the window
+// masks, R15 irCtrl, BX the comma, DX e, AX temporaries. Y4-Y7 and X8-X10 hold the
+// constants.
 TEXT ·parseIntRunAVX2(SB), NOSPLIT, $0-80
 	MOVQ    data_base+0(FP), R14
 	MOVQ    data_len+8(FP), DI
@@ -157,7 +135,7 @@ TEXT ·parseIntRunAVX2(SB), NOSPLIT, $0-80
 	XORL    CX, CX
 	LEAQ    -72(R14)(DI*1), DI
 	CMPQ    SI, DI
-	JHI     done_novz               // under 72 bytes: nothing to do here
+	JHI     done_novz               // under 72 bytes
 	VMOVDQU irZero<>(SB), Y4
 	VMOVDQU irNine<>(SB), Y5
 	VMOVDQU irComma<>(SB), Y6
@@ -173,9 +151,7 @@ window:
 	VMOVDQU (SI), Y0
 	VMOVDQU 32(SI), Y1
 	CLASSIFY
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
+	TESTQ   R12, R12
 	JZ      noComma
 
 elem:
@@ -200,13 +176,10 @@ fold:
 	JNZ     elem
 
 noComma:
-	// No comma left in the window. If the cursor is in its last 16 bytes the
-	// window steps by 48 (the element at b is then wholly in the next one);
-	// otherwise this is the array's last element, finished in place when its
-	// ']' is in the window, or an element region too long for the stride,
-	// which restarts the window at it.
+	// No comma left in the window. Past lane 48 the next window starts at the cursor.
+	// Otherwise this is the array's last element, or it runs past the window.
 	CMPQ    CX, $48
-	JAE     step
+	JAE     advance
 	BTQ     CX, R13
 	JC      lastDigits
 	SHRXQ   CX, R13, AX
@@ -243,11 +216,8 @@ lastDigits:
 	RET
 
 wsBeforeComma:
-	// e < c: the bytes between must all be whitespace — or the first one that
-	// is not must be the array's ']', the comma being the enclosing
-	// container's (an array is followed by more of the document, often in the
-	// same window), and then this element is the last; handing it back cost
-	// every short array its final element.
+	// e < c: the bytes between must be whitespace. If the first that is not is a ']', the
+	// comma is the enclosing container's and this element is the last.
 	SHRXQ   DX, R13, AX
 	TZCNTQ  AX, AX
 	ADDQ    DX, AX
@@ -274,17 +244,13 @@ closedBefore:
 	RET
 
 restart:
-	// The element at CX runs past the window: start the next window at it.
-	// At CX == 0 that would not move, so stop.
+	// The element at CX runs past the window: start the next window at it. At CX == 0
+	// that would not move, so stop.
 	TESTQ   CX, CX
 	JZ      stop
+advance:
 	ADDQ    CX, SI
 	XORL    CX, CX
-	JMP     window
-
-step:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
 	JMP     window
 
 stop:

@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// TestParseFloatMatchesStrconv hammers the full float path (ParseFloat, which
-// runs ReadFloat64OrNull's Clinger fast path then eiselLemire64 before strconv)
-// against strconv.ParseFloat over many random and structured numbers, requiring
-// bit-for-bit equality. This guards the Eisel-Lemire fast path: whenever it
-// returns a value it must equal strconv's to the bit.
+// TestParseFloatMatchesStrconv compares ParseFloat (Clinger, then Eisel-Lemire, then strconv)
+// with strconv.ParseFloat bit for bit over random and structured numbers.
 func TestParseFloatMatchesStrconv(t *testing.T) {
 	check := func(s string) {
 		want, perr := strconv.ParseFloat(s, 64)
@@ -47,11 +44,10 @@ func TestParseFloatMatchesStrconv(t *testing.T) {
 		exp := r.Intn(80) - 40
 		check(fmt.Sprintf("%d.%de%d", man, frac, exp))
 	}
-	// 20+ digit mantissas must defer to strconv and still be correct.
+	// 20+ digit mantissas must defer to strconv.
 	for k := 0; k < n3; k++ {
 		check(fmt.Sprintf("%d%de%d", r.Uint64(), r.Uint64()%1000, r.Intn(40)-20))
 	}
-	// Structured edge cases: powers of ten, halfway values, the coordinate shape.
 	for _, s := range []string{
 		"0", "-0", "1", "1e23", "1e-23", "5e-324", "1e308", "1.7976931348623157e308",
 		"-122.42200352825247", "37.808480096967251", "123456789012345678", "9007199254740993",

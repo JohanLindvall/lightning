@@ -50,7 +50,6 @@ func TestGet(t *testing.T) {
 			if string(got) != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
-			// offset must point at the returned value within doc.
 			if off < 0 || off+len(got) > len(doc) || string(doc[off:off+len(got)]) != string(got) {
 				t.Fatalf("offset %d does not locate the value in doc", off)
 			}
@@ -60,7 +59,6 @@ func TestGet(t *testing.T) {
 
 func TestLookup(t *testing.T) {
 	doc := []byte(`{"a": {"b": {"c": 42}}, "name": "widget"}`)
-	// Lookup must return exactly Get's value (and error), just without the offset.
 	for _, keys := range [][]string{nil, {"name"}, {"a", "b", "c"}, {"a", "b"}, {"nope"}} {
 		want, _, wantErr := Get(doc, keys...)
 		got, err := Lookup(doc, keys...)
@@ -216,7 +214,7 @@ func TestGetPaths(t *testing.T) {
 	t.Run("scratch reuse does not allocate beyond the active set", func(t *testing.T) {
 		paths := [][]string{{"public"}, {"actor", "login"}}
 		out, _ := GetPaths(doc, paths, make([][]byte, 0, len(paths)))
-		// One descent (into actor) builds one small recurse slice; assert it stays small.
+		// One descent, into actor, builds one small recurse slice.
 		allocs := testing.AllocsPerRun(100, func() { out, _ = GetPaths(doc, paths, out) })
 		if allocs > 1 {
 			t.Fatalf("GetPaths reusing scratch allocated %.0f times, want <= 1", allocs)
@@ -245,11 +243,9 @@ func TestGetPaths(t *testing.T) {
 	})
 }
 
-// TestCompactVariants checks that GetCompact, GetManyCompact and
-// ObjectEachCompact agree with their non-compact counterparts on whitespace-free
-// input, descend nested paths, and still tolerate leading framing whitespace.
+// TestCompactVariants checks the Compact functions against their counterparts on compact
+// input, and that they tolerate leading whitespace.
 func TestCompactVariants(t *testing.T) {
-	// No whitespace between tokens (the form a compact serializer emits).
 	compact := []byte(`{"a":{"b":{"c":42,"s":"hi"}},"name":"widget","flag":true,"nums":[1,2,3]}`)
 
 	t.Run("GetCompact matches Get", func(t *testing.T) {
@@ -264,7 +260,6 @@ func TestCompactVariants(t *testing.T) {
 				t.Fatalf("%v: GetCompact=(%q,%d,%v), want (%q,%d,nil)", keys, got, goff, gerr, want, woff)
 			}
 		}
-		// Missing key path still reports ErrKeyNotFound.
 		if _, _, err := GetCompact(compact, "nope"); !errors.Is(err, ErrKeyNotFound) {
 			t.Fatalf("GetCompact missing key: err=%v, want ErrKeyNotFound", err)
 		}
@@ -324,8 +319,7 @@ func TestCompactVariants(t *testing.T) {
 	})
 }
 
-// TestGetObjectCheck demonstrates the "value exists and is an object" idiom on
-// Get: navigate to the parent path and confirm err == nil and it starts with '{'.
+// TestGetObjectCheck demonstrates testing that a value exists and is an object.
 func TestGetObjectCheck(t *testing.T) {
 	doc := []byte(`{"parent": {"child": 1}, "leaf": 5}`)
 
@@ -337,11 +331,8 @@ func TestGetObjectCheck(t *testing.T) {
 	}
 }
 
-// TestGetPathsTruncated pins the bounds guard in walkPaths: a truncated
-// object whose last key has no value ("{\"a\":") left start == len(data), and
-// peeking data[start] for a nested object panicked. Truncated input must
-// report an error, never crash — GetPaths runs over untrusted content (log
-// lines).
+// TestGetPathsTruncated pins that input truncated right after a key's colon is an error, not
+// an out-of-range read.
 func TestGetPathsTruncated(t *testing.T) {
 	for _, in := range []string{
 		`{"a":`,

@@ -7,10 +7,8 @@ import (
 
 const envelope = `{"status":"success","data":{"resultType":"matrix","result":[{"m":1},{"m":2},{"m":3}],"stats":{"rows":42}},"warnings":["w1","w2"],"infos":[]}`
 
-// A later call on a Reader continues from where the previous one stopped:
-// the envelope's members are read in document order, the array walked in the
-// middle of it, and the members after it — inside data and after data —
-// reached without a second reader. Every answer is the in-memory function's.
+// A later call on a Reader continues from where the previous one stopped, so members are
+// reachable in document order, with the in-memory functions' answers.
 func TestStreamContinuesToTheNextPath(t *testing.T) {
 	for name, src := range readerKinds(envelope) {
 		t.Run(name, func(t *testing.T) {
@@ -58,8 +56,7 @@ func TestStreamContinuesToTheNextPath(t *testing.T) {
 	}
 }
 
-// Forward only: a member the walk has passed cannot be reached again, and
-// neither can the inside of a value already read whole.
+// Neither a member already passed nor the inside of a value already read can be reached.
 func TestStreamContinuationIsForwardOnly(t *testing.T) {
 	r := NewReader(readerKinds(envelope)["chunk3"]())
 	if _, err := r.Get("warnings"); err != nil {
@@ -75,16 +72,14 @@ func TestStreamContinuationIsForwardOnly(t *testing.T) {
 	if _, err := r.Get("data", "stats"); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("inside a value already read: %v", err)
 	}
-	// The miss ran the root to its brace looking for a second "data", so
-	// the members it passed on the way are behind the cursor too.
+	// The miss searched the root to its end, so every member is behind the cursor.
 	if _, err := r.Get("warnings"); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("a miss spends the object it searched: %v", err)
 	}
 }
 
-// A walk a callback ended with ErrStop is finished — the rest of its
-// container skipped — before the next path is looked for, from an array and
-// from an object alike; and a root-level walk spends the document.
+// A walk ended with ErrStop is finished, the rest of its container skipped, before the next
+// path is looked for. A root-level walk spends the document.
 func TestStreamContinuesPastAStoppedWalk(t *testing.T) {
 	for name, src := range readerKinds(envelope) {
 		t.Run(name, func(t *testing.T) {

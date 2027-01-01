@@ -2,131 +2,106 @@ package json
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/JohanLindvall/lightning/pkg/unstable"
 )
 
-// TestArrayEachDispatchMatchesSkipValue pins the one-compare number dispatch
-// arrayEach and arrayEachIndex use in place of a SkipValue call. The claim is
-// that uint(c-'-') <= 12 — '-', '.', '/' and the ten digits — selects exactly
-// the leading bytes SkipValue sends to its own number arm, so the walk is
-// unchanged for every input. The check is over EVERY leading byte, because a
-// predicate that is a byte too wide would silently measure a string, a
-// container or a literal with the number scanner.
-//
-// ObjectEach is the reference: it is the same walk over the same values and it
-// still calls SkipValue, so any disagreement is the dispatch.
-func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
-	// Tails that make the leading byte the start of a real token, a malformed
-	// one, and one that runs to the end of the document.
-	// Every value kind, whole and well-formed: if the dispatch ever routed a
-	// string, a container or a literal to the number scanner, these are what
-	// would measure wrong. (A byte-level predicate that is too NARROW is not a
-	// defect — the byte simply takes SkipValue, which routes it to the same
-	// scanner — so what is worth pinning is the too-wide direction.)
+// skipValueWalk is the reference the walkers are held to. It collects the values of the
+// container data, scanning each with SkipValue. An object's keys must have no escapes.
+func skipValueWalk(data []byte) (vals []string, ok bool) {
+	object, closer := data[0] == '{', data[0]+2
+	for i := unstable.SkipWS(data, 1); ; i = unstable.SkipWS(data, i+1) {
+		if object {
+			end, err := unstable.SkipString(data, i)
+			if err != nil || data[end] != ':' {
+				return vals, false
+			}
+			i = unstable.SkipWS(data, end+1)
+		}
+		end, err := unstable.SkipValue(data, i)
+		if err != nil {
+			return vals, false
+		}
+		vals = append(vals, string(data[i:end]))
+		i = unstable.SkipWS(data, end)
+		if i >= len(data) || data[i] != ',' {
+			return vals, i < len(data) && data[i] == closer
+		}
+	}
+}
+
+// checkWalkersMatchSkipValue compares the walkers that inline SkipValue's dispatch with
+// skipValueWalk, on an array and an object holding n copies of tok. Only the spans and
+// whether the walk succeeds must match, not the sentinels.
+func checkWalkersMatchSkipValue(t *testing.T, tok string, n int) []string {
+	t.Helper()
+	arr := []byte("[" + strings.Repeat(tok+",", n-1) + tok + "]")
+	obj := []byte("{" + strings.Repeat(`"k":`+tok+",", n-1) + `"k":` + tok + "}")
+
+	var got []string
+	check := func(name string, doc []byte, walk func() error) {
+		t.Helper()
+		got = nil
+		err := walk()
+		want, ok := skipValueWalk(doc)
+		if (err == nil) != ok || !slices.Equal(got, want) {
+			t.Errorf("%s(%q) = %q, %v; SkipValue gives %q, ok %v", name, doc, got, err, want, ok)
+		}
+	}
+	collect := func(v []byte) error { got = append(got, string(v)); return nil }
+	check("ArrayEach", arr, func() error { return ArrayEach(arr, collect) })
+	check("ArrayEachIndex", arr, func() error {
+		return ArrayEachIndex(arr, func(i int, v []byte) error {
+			if i != len(got) {
+				t.Errorf("ArrayEachIndex(%q): index %d at position %d", arr, i, len(got))
+			}
+			return collect(v)
+		})
+	})
+	check("ObjectEach", obj, func() error {
+		return ObjectEach(obj, func(_ string, v []byte) error { return collect(v) })
+	})
+	return got
+}
+
+// TestWalkerDispatchMatchesSkipValue pins that the number test the walkers inline,
+// uint(c)-'-' <= 12, never sends another value kind to the number scanner.
+func TestWalkerDispatchMatchesSkipValue(t *testing.T) {
 	for _, tok := range []string{
 		`"abc"`, `""`, `"a,b]c}"`, `"with \"escape\" and \\"`, `"[{"`,
 		`{}`, `{"a":1}`, `{"a":[1,{"b":"]"}]}`, `[]`, `[1,2]`, `[[1],[2]]`,
 		`true`, `false`, `null`, `0`, `-1.5e-7`, `1788087600123`,
 	} {
-		arr := "[" + tok + "," + tok + "]"
-		obj := `{"a":` + tok + `,"b":` + tok + "}"
-		var gotArr, gotObj []string
-		errArr := ArrayEach([]byte(arr), func(v []byte) error { gotArr = append(gotArr, string(v)); return nil })
-		errObj := ObjectEach([]byte(obj), func(_ string, v []byte) error { gotObj = append(gotObj, string(v)); return nil })
-		if errArr != nil || errObj != nil {
-			t.Fatalf("%s: ArrayEach err=%v, ObjectEach err=%v", tok, errArr, errObj)
-		}
-		if fmt.Sprint(gotArr) != fmt.Sprint(gotObj) || len(gotArr) != 2 || gotArr[0] != tok {
-			t.Fatalf("%s: ArrayEach %q, ObjectEach %q", tok, gotArr, gotObj)
+		if got := checkWalkersMatchSkipValue(t, tok, 2); !slices.Equal(got, []string{tok, tok}) {
+			t.Errorf("%s: walked as %q", tok, got)
 		}
 	}
 
-	tails := []string{"", "1", "x", `"`, "23e4", "0.5", "true", "\x00"}
 	for b := 0x21; b < 256; b++ {
-		// A byte that opens or closes a container, or a comma, would make the
-		// two documents differ in structure rather than in the value under
-		// test; <= 0x20 is whitespace to SkipWS, where an empty element and an
-		// empty member value legitimately differ.
+		// These bytes would change the document's structure instead of the value.
 		if strings.IndexByte(`[]{}",`, byte(b)) >= 0 {
 			continue
 		}
-		for _, tail := range tails {
-			tok := string(rune(b)) + tail
-			arr := "[" + tok + "]"
-			obj := `{"k":` + tok + "}"
-
-			var gotArr, gotObj [][]byte
-			errArr := ArrayEach([]byte(arr), func(v []byte) error {
-				gotArr = append(gotArr, append([]byte(nil), v...))
-				return nil
-			})
-			errObj := ObjectEach([]byte(obj), func(_ string, v []byte) error {
-				gotObj = append(gotObj, append([]byte(nil), v...))
-				return nil
-			})
-			// The two walkers report different sentinels for a missing
-			// container, but for the value itself they must agree on the span
-			// and on whether it was accepted at all.
-			if (errArr == nil) != (errObj == nil) {
-				t.Fatalf("byte %#02x tail %q: ArrayEach err=%v, ObjectEach err=%v", b, tail, errArr, errObj)
-			}
-			if len(gotArr) != len(gotObj) {
-				t.Fatalf("byte %#02x tail %q: ArrayEach gave %d values, ObjectEach %d", b, tail, len(gotArr), len(gotObj))
-			}
-			for i := range gotArr {
-				if string(gotArr[i]) != string(gotObj[i]) {
-					t.Fatalf("byte %#02x tail %q: value %d is %q from ArrayEach and %q from ObjectEach",
-						b, tail, i, gotArr[i], gotObj[i])
-				}
-			}
-			// The indexed walker is separate code and must agree too.
-			var gotIdx [][]byte
-			errIdx := ArrayEachIndex([]byte(arr), func(n int, v []byte) error {
-				if n != len(gotIdx) {
-					t.Fatalf("byte %#02x: index %d at position %d", b, n, len(gotIdx))
-				}
-				gotIdx = append(gotIdx, append([]byte(nil), v...))
-				return nil
-			})
-			if (errIdx == nil) != (errArr == nil) || len(gotIdx) != len(gotArr) {
-				t.Fatalf("byte %#02x tail %q: ArrayEachIndex err=%v n=%d, ArrayEach err=%v n=%d",
-					b, tail, errIdx, len(gotIdx), errArr, len(gotArr))
-			}
-			for i := range gotIdx {
-				if string(gotIdx[i]) != string(gotArr[i]) {
-					t.Fatalf("byte %#02x tail %q: value %d is %q indexed and %q plain", b, tail, i, gotIdx[i], gotArr[i])
-				}
-			}
+		for _, tail := range []string{"", "1", "x", `"`, "23e4", "0.5", "true", "\x00"} {
+			checkWalkersMatchSkipValue(t, string([]byte{byte(b)})+tail, 1)
 		}
 	}
 }
 
-// TestArrayEachNumberSpansMatchObjectEach walks arrays of every number shape
-// the scanner measures, including the ones its grammar deliberately over-
-// accepts (1.2.3, +-e.), and holds the spans to ObjectEach's.
-func TestArrayEachNumberSpansMatchObjectEach(t *testing.T) {
-	toks := []string{"0", "-0", "7", "-7", "200", "1788087600", "1788087600123",
+// TestWalkerNumberSpansMatchSkipValue covers every number shape, including malformed ones
+// the scanner accepts, such as 1.2.3.
+func TestWalkerNumberSpansMatchSkipValue(t *testing.T) {
+	for _, tok := range []string{"0", "-0", "7", "-7", "200", "1788087600", "1788087600123",
 		"9223372036854775807", "18446744073709551615", "1.5", "-65.613617000000029",
 		"1e3", "1E3", "1.5e-7", "1e+308", "0.000698875266", "1.2.3", "+-e.", "-", ".", "e", "+",
-		"00", "0123", "1-2", "1e", "1.", ".5"}
-	for _, tok := range toks {
+		"00", "0123", "1-2", "1e", "1.", ".5"} {
 		for _, n := range []int{1, 2, 5} {
-			arr, obj := "[", "{"
-			for i := 0; i < n; i++ {
-				if i > 0 {
-					arr, obj = arr+",", obj+","
-				}
-				arr += tok
-				obj += fmt.Sprintf("%q:%s", fmt.Sprintf("k%d", i), tok)
-			}
-			arr, obj = arr+"]", obj+"}"
-			var gotArr, gotObj []string
-			errArr := ArrayEach([]byte(arr), func(v []byte) error { gotArr = append(gotArr, string(v)); return nil })
-			errObj := ObjectEach([]byte(obj), func(_ string, v []byte) error { gotObj = append(gotObj, string(v)); return nil })
-			if (errArr == nil) != (errObj == nil) || fmt.Sprint(gotArr) != fmt.Sprint(gotObj) {
-				t.Fatalf("%q x%d: array %v %v, object %v %v", tok, n, gotArr, errArr, gotObj, errObj)
-			}
+			t.Run(fmt.Sprintf("%s x%d", tok, n), func(t *testing.T) {
+				checkWalkersMatchSkipValue(t, tok, n)
+			})
 		}
 	}
 }

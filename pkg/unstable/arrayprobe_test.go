@@ -7,17 +7,10 @@ import (
 	"testing"
 )
 
-// TestSkipValueArrayProbeMatchesScalar pins SkipValue's array arm to the scalar
-// balancer it chooses between. The arm is a heuristic — it decides from the
-// first sixteen bytes after the opening bracket whether the block scan or
-// skipContainer settles the value faster — and a heuristic is only allowed to cost
-// speed, so on every WELL-FORMED array the two must return the same end.
-//
-// The shapes are chosen around the probe's boundaries rather than to look
-// representative: a ']' or a '"' at every offset the two SWAR words cover and
-// one past them, a first element long enough that neither appears, and the
-// arrays that reach the probe at all (a scalar first element — an array opening
-// with '{', '[' or '"' is decided before it).
+// TestSkipValueArrayProbeMatchesScalar holds SkipValue's array arm to skipContainer on
+// well-formed arrays: its probe of the first sixteen bytes may only affect speed. The shapes
+// put a ']' or '"' at every offset the probe covers and one past, after a scalar first
+// element, without which the probe is not reached.
 func TestSkipValueArrayProbeMatchesScalar(t *testing.T) {
 	var docs []string
 	for pad := 0; pad < 24; pad++ {
@@ -60,17 +53,15 @@ func TestSkipValueArrayProbeMatchesScalar(t *testing.T) {
 			}
 		}
 		b.WriteByte(']')
-		// A leading scalar is what reaches the probe; the other openings are
-		// answered by the cheap first switch and are covered above.
+		// Only a leading scalar reaches the probe.
 		s := b.String()
 		if len(s) > 1 && (s[1] == '{' || s[1] == '[' || s[1] == '"') {
 			s = "[0," + s[1:]
 		}
 		docs = append(docs, s)
 	}
-	// Trailing slack matters: the probe needs sixteen bytes past the first
-	// element and the block scan needs sixty-four, so the same array answers
-	// through different paths depending on what follows it in the document.
+	// The probe needs sixteen bytes past the first element and the block scan sixty-four, so
+	// the tail selects the path.
 	for _, tail := range []string{"", " ", strings.Repeat(" ", 17), strings.Repeat(" ", 80)} {
 		for _, d := range docs {
 			data := []byte(d + tail)

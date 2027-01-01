@@ -20,7 +20,7 @@ func TestDecodeFloat64Slice(t *testing.T) {
 		{`[null,1,null]`, []float64{0, 1, 0}},
 		{`[0.0006988752666567719,-65.613616999999977]`, []float64{0.0006988752666567719, -65.613616999999977}},
 		{`[1e308,2.2250738585072014e-308]`, []float64{1e308, 2.2250738585072014e-308}},
-		// 20+ significant digits: ReadFloat64OrNull declines, strconv fallback path
+		// 20+ significant digits: ReadFloat64OrNull declines and strconv takes over
 		{`[3.141592653589793238462643]`, []float64{3.141592653589793238462643}},
 		{`null`, nil},
 	}
@@ -82,8 +82,6 @@ func TestDecodeFloat64SliceErrors(t *testing.T) {
 		{`["x"]`, ErrBadNumber},
 		{`[1.2.3]`, ErrBadNumber},
 		{`nul`, ErrInvalidJSON},
-		// Trailing commas are rejected (the first-iteration flag: ']' at the
-		// loop top is only reachable after a comma), as in encoding/json.
 		{`[1,]`, ErrInvalidJSON},
 		{`[1, ]`, ErrInvalidJSON},
 		{`[1,`, ErrTruncated},
@@ -96,17 +94,8 @@ func TestDecodeFloat64SliceErrors(t *testing.T) {
 	}
 }
 
-// TestDecodeFloat64SliceReplaces checks the reuse contract shared with the
-// generated loop: a non-nil *out has its length reset and is then filled, so
-// decoding replaces its contents rather than appending to them. This is the rule
-// encoding/json documents ("Unmarshal resets the slice length to zero and then
-// appends each element to the slice").
-//
-// This test previously asserted the opposite — that a non-nil *out was appended to
-// — which made decoding twice into one value accumulate ([1,2] read twice became
-// [1,2,1,2]) and made a caller reusing a target to avoid allocation grow it without
-// bound. The backing array is still reused, which is what keeps that pattern
-// allocation-free; TestDecodeFloat64SliceReusesBacking covers that half.
+// TestDecodeFloat64SliceReplaces pins that decoding into a non-nil *out replaces its
+// contents, as encoding/json does.
 func TestDecodeFloat64SliceReplaces(t *testing.T) {
 	got := []float64{9}
 	if _, err := DecodeFloat64Slice(&got, []byte(`[1,2]`), 0); err != nil {
@@ -115,14 +104,12 @@ func TestDecodeFloat64SliceReplaces(t *testing.T) {
 	if want := []float64{1, 2}; !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	// Decoding again must be idempotent, not cumulative.
 	if _, err := DecodeFloat64Slice(&got, []byte(`[1,2]`), 0); err != nil {
 		t.Fatal(err)
 	}
 	if want := []float64{1, 2}; !reflect.DeepEqual(got, want) {
 		t.Errorf("second decode got %v, want %v", got, want)
 	}
-	// A shorter array must shrink the result, not leave a stale tail.
 	if _, err := DecodeFloat64Slice(&got, []byte(`[7]`), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +118,8 @@ func TestDecodeFloat64SliceReplaces(t *testing.T) {
 	}
 }
 
-// TestDecodeFloat64SliceReusesBacking is the performance half of the reset above:
-// the length is reset but the backing array is kept, so repeated decoding into one
-// slice never reallocates. Resetting by assigning a fresh slice instead would have
-// turned the correctness fix into a per-decode allocation.
+// TestDecodeFloat64SliceReusesBacking pins that the reset keeps the backing array, so
+// repeated decoding does not reallocate.
 func TestDecodeFloat64SliceReusesBacking(t *testing.T) {
 	var got []float64
 	if _, err := DecodeFloat64Slice(&got, []byte(`[1,2,3,4,5,6,7,8]`), 0); err != nil {
@@ -151,8 +136,7 @@ func TestDecodeFloat64SliceReusesBacking(t *testing.T) {
 	}
 }
 
-// TestDecodeIntUintSliceReplace covers the same reset for the generic integer
-// readers, which share the shape but not the code path.
+// TestDecodeIntUintSliceReplace covers the same reset for the integer readers.
 func TestDecodeIntUintSliceReplace(t *testing.T) {
 	ints := []int64{99, 98}
 	if _, err := DecodeIntSlice(&ints, []byte(`[1,2]`), 0); err != nil {
@@ -170,9 +154,8 @@ func TestDecodeIntUintSliceReplace(t *testing.T) {
 	}
 }
 
-// TestDecodeIntSliceMatchesReader locks the batched element parse to
-// ReadInt64OrNull element by element, including the behaviors stdlib does not
-// share: truncated fractions/exponents and overflow wrap.
+// TestDecodeIntSliceMatchesReader holds the batched element parse to ReadInt64OrNull,
+// including truncated fractions and exponents and overflow wrap.
 func TestDecodeIntSliceMatchesReader(t *testing.T) {
 	inputs := []string{
 		`[0,1,-1,42,12345678901234567,-9223372036854775808]`,
@@ -200,8 +183,7 @@ func TestDecodeIntSliceMatchesReader(t *testing.T) {
 	}
 }
 
-// readInt64ArrayReference decodes a JSON integer array the way the generated
-// per-element loop did: SkipWS + ReadInt64OrNull per element.
+// readInt64ArrayReference decodes a JSON integer array with SkipWS and ReadInt64OrNull.
 func readInt64ArrayReference(t *testing.T, data []byte) []int64 {
 	t.Helper()
 	i := SkipWS(data, 0)
@@ -233,7 +215,7 @@ func TestDecodeIntSliceKinds(t *testing.T) {
 	if _, err := DecodeIntSlice(&i16, []byte(`[32000,-32000,70000]`), 0); err != nil {
 		t.Fatal(err)
 	}
-	// 70000 wraps into int16 exactly as the generated int16(n) conversion did.
+	// 70000 wraps, as int16(n) does.
 	wrap := int64(70000)
 	if want := []int16{32000, -32000, int16(wrap)}; !reflect.DeepEqual(i16, want) {
 		t.Errorf("got %v, want %v", i16, want)
@@ -265,7 +247,6 @@ func TestDecodeIntSliceKinds(t *testing.T) {
 }
 
 func TestDecodeFloat64Array(t *testing.T) {
-	// Exact fill.
 	arr := [2]float64{9, 9}
 	end, err := DecodeFloat64Array(arr[:], []byte(`[-65.613617,43.420273]`), 0)
 	if err != nil {
@@ -278,7 +259,6 @@ func TestDecodeFloat64Array(t *testing.T) {
 		t.Errorf("got %v, want %v", arr, want)
 	}
 
-	// Short JSON array: array is zeroed first, tail stays zero.
 	arr = [2]float64{9, 9}
 	if _, err := DecodeFloat64Array(arr[:], []byte(`[1]`), 0); err != nil {
 		t.Fatal(err)
@@ -287,7 +267,7 @@ func TestDecodeFloat64Array(t *testing.T) {
 		t.Errorf("short: got %v, want %v", arr, want)
 	}
 
-	// Long JSON array: extras are skipped whole, even non-numbers.
+	// Extras are skipped whole, even non-numbers.
 	arr = [2]float64{}
 	if _, err := DecodeFloat64Array(arr[:], []byte(`[1,2,{"a":[3]},"x"]`), 0); err != nil {
 		t.Fatal(err)
@@ -296,7 +276,7 @@ func TestDecodeFloat64Array(t *testing.T) {
 		t.Errorf("long: got %v, want %v", arr, want)
 	}
 
-	// Null root leaves the array untouched (matching the generated decoder).
+	// A null root leaves the array untouched.
 	arr = [2]float64{7, 8}
 	if _, err := DecodeFloat64Array(arr[:], []byte(`null`), 0); err != nil {
 		t.Fatal(err)
@@ -305,7 +285,6 @@ func TestDecodeFloat64Array(t *testing.T) {
 		t.Errorf("null: got %v, want %v", arr, want)
 	}
 
-	// Null element decodes as zero.
 	arr = [2]float64{7, 8}
 	if _, err := DecodeFloat64Array(arr[:], []byte(`[null,2]`), 0); err != nil {
 		t.Fatal(err)
@@ -357,7 +336,7 @@ func TestDecodeUintArray(t *testing.T) {
 		t.Errorf("got %v, want %v", arr, want)
 	}
 
-	// Null root leaves the array untouched; overflow wraps like ReadUint64OrNull.
+	// A null root leaves the array untouched; overflow wraps like ReadUint64OrNull.
 	arr = [3]uint32{7, 8, 9}
 	if _, err := DecodeUintArray(arr[:], []byte(`null`), 0); err != nil {
 		t.Fatal(err)
@@ -377,8 +356,7 @@ func TestDecodeUintArray(t *testing.T) {
 	}
 }
 
-// TestBatchTrailingComma locks the first-iteration flag across every batched
-// reader: a trailing comma before ']' is an error, as in encoding/json.
+// TestBatchTrailingComma pins that every batched reader rejects a trailing comma.
 func TestBatchTrailingComma(t *testing.T) {
 	var f []float64
 	if _, err := DecodeFloat64Slice(&f, []byte(`[1.5,]`), 0); !errors.Is(err, ErrInvalidJSON) {
@@ -404,19 +382,17 @@ func TestBatchTrailingComma(t *testing.T) {
 	if _, err := DecodeUintArray(ua[:], []byte(`[1,]`), 0); !errors.Is(err, ErrInvalidJSON) {
 		t.Errorf("uint array err = %v", err)
 	}
-	// Also past the fixed array's length (the extras-skipped branch).
+	// Past the fixed array's length too, where the extras are skipped.
 	sa := [1]int{}
 	if _, err := DecodeIntArray(sa[:], []byte(`[1,2,]`), 0); !errors.Is(err, ErrInvalidJSON) {
 		t.Errorf("skip branch err = %v", err)
 	}
-	// Empty arrays are unaffected.
 	if _, err := DecodeIntSlice(&n, []byte(`[]`), 0); err != nil {
 		t.Errorf("empty: %v", err)
 	}
 }
 
-// unescapeNL turns literal \n escapes in test-case strings into newlines, so a
-// case can spell whitespace-run inputs inline.
+// unescapeNL turns literal \n escapes in test-case strings into newlines.
 func unescapeNL(s string) string {
 	out := make([]byte, 0, len(s))
 	for k := 0; k < len(s); k++ {
@@ -430,12 +406,8 @@ func unescapeNL(s string) string {
 	return string(out)
 }
 
-// TestDecodeIntArrayMatchesReader locks the fixed-size array reader's inlined
-// element parse to ReadInt64OrNull element by element, mirroring what
-// TestDecodeIntSliceMatchesReader locks for the slice reader: overflow wrap,
-// tolerated fraction/exponent truncation, null elements, whitespace, and the
-// fixed-array-specific semantics (zero first, ignore surplus JSON elements,
-// leave a short JSON array's tail zero).
+// TestDecodeIntArrayMatchesReader is TestDecodeIntSliceMatchesReader for the fixed-size
+// reader, which also zeroes the array first and ignores surplus elements.
 func TestDecodeIntArrayMatchesReader(t *testing.T) {
 	inputs := []string{
 		`[0,1,-1,42]`,
@@ -470,8 +442,6 @@ func TestDecodeIntArrayMatchesReader(t *testing.T) {
 	}
 }
 
-// TestDecodeUintArrayMatchesReader is the ReadUint64OrNull twin of
-// TestDecodeIntArrayMatchesReader.
 func TestDecodeUintArrayMatchesReader(t *testing.T) {
 	inputs := []string{
 		`[0,1,42,4294967297]`,
@@ -521,9 +491,8 @@ func TestDecodeUintArrayMatchesReader(t *testing.T) {
 	}
 }
 
-// TestDecodeByteSlice covers the []byte reader's base64 arm directly: reuse
-// replaces, backing is reused when it fits, and the numeric/null arms delegate
-// to the shared uint reader.
+// TestDecodeByteSlice covers the base64 arm's reuse and the delegation of numeric arrays and
+// null to the uint reader.
 func TestDecodeByteSlice(t *testing.T) {
 	var b []byte
 	if _, err := DecodeByteSlice(&b, []byte(`"aGVsbG8="`), 0); err != nil || string(b) != "hello" {
@@ -550,18 +519,11 @@ func TestDecodeByteSlice(t *testing.T) {
 	}
 }
 
-// TestDecodeByteSliceErrorPublishesPartial locks the error semantics of the
-// base64 arm. Decode fills the destination quantum by quantum before it reports
-// a bad one, so when the backing is *out's own — the reuse this reader exists to
-// support — the caller's previous bytes are already overwritten when the error
-// arrives. Returning without touching *out therefore did not preserve the old
-// value (nothing can); it only left the old LENGTH describing rewritten bytes,
-// so the caller saw a silent splice of two documents. The reader now publishes
-// the decoded prefix on every return like its siblings, which is both honest and
-// self-consistent: len(*out) is what was actually decoded.
+// TestDecodeByteSliceErrorPublishesPartial pins that *out holds the decoded prefix after a
+// base64 error. Decoding reuses the backing, so the old value is already overwritten; keeping
+// the old length would splice two documents.
 func TestDecodeByteSliceErrorPublishesPartial(t *testing.T) {
-	// "QUJD" decodes to "ABC" before the "####" quantum fails, and the target is
-	// long enough that its backing is reused (the corrupting case).
+	// "QUJD" decodes to "ABC" before "####" fails; the target is long enough to be reused.
 	for _, fn := range []struct {
 		name string
 		call func(*[]byte, []byte, int) (int, error)
@@ -585,9 +547,7 @@ func TestDecodeByteSliceErrorPublishesPartial(t *testing.T) {
 		}
 	}
 
-	// The same publish happens when the backing was freshly allocated, so the
-	// semantics do not depend on the target's capacity — a caller could not
-	// reason about them otherwise.
+	// The prefix is published from a freshly allocated backing too.
 	var fresh []byte
 	if _, err := DecodeByteSlice(&fresh, []byte(`"QUJD####"`), 0); err == nil {
 		t.Fatal("invalid base64 accepted")
@@ -596,7 +556,6 @@ func TestDecodeByteSliceErrorPublishesPartial(t *testing.T) {
 		t.Errorf("fresh target: *out = %q, want %q", fresh, "ABC")
 	}
 
-	// A failure before any byte is decoded leaves an empty (not stale) value.
 	stale := []byte("0123456789abcdef")
 	if _, err := DecodeByteSlice(&stale, []byte(`"####"`), 0); err == nil {
 		t.Fatal("invalid base64 accepted")

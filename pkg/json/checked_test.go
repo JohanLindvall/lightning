@@ -50,8 +50,7 @@ func TestSetManyChecked(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
-	// Fewer values than keys is silently tolerated by SetMany (surplus keys
-	// ignored); the checked form reports it.
+	// SetMany ignores surplus keys; the checked form reports them.
 	if _, err := SetManyChecked([]byte(`{"a":1}`), nil,
 		[][]byte{[]byte("9")}, []string{"a", "b"}); !errors.Is(err, ErrValueCount) {
 		t.Errorf("err = %v, want ErrValueCount", err)
@@ -82,16 +81,9 @@ func TestSetPathsChecked(t *testing.T) {
 	}
 }
 
-// TestStripDefaultsCheckedModes covers the wrapper's whole outcome space in every
-// whitespace mode: a document stripped away entirely (as an object and as a bare
-// scalar root, each with and without surrounding whitespace), one stripped in
-// part, one nothing is stripped from, and the two inputs that hold no document at
-// all. The rows are mode-independent on purpose — that is the contract, and it is
-// what PreserveWhitespace used to break: keeping the input's outer whitespace left
-// the consumed-document case with a whitespace-only result, which is not Valid, so
-// the wrapper reported ErrInvalidJSON on input it had just validated. Those two
-// rows (" {\"a\":0} " and " true\n" under PreserveWhitespace) fail against the
-// unfixed code.
+// TestStripDefaultsCheckedModes covers documents stripped entirely, in part and not at all,
+// and inputs holding no document, with and without surrounding whitespace. The result's
+// emptiness and error must not depend on the whitespace mode.
 func TestStripDefaultsCheckedModes(t *testing.T) {
 	zero := [][]byte{[]byte("0")}
 	yes := [][]byte{[]byte("true")}
@@ -135,9 +127,8 @@ func TestStripDefaultsCheckedModes(t *testing.T) {
 		}
 	}
 
-	// The consumed-document result is empty in every mode, which is what makes
-	// len() the documented test — even where the unchecked function, keeping the
-	// document's outer whitespace, hands back bytes.
+	// The consumed-document result is empty in every mode, so that len() tests for it, even
+	// where the unchecked function keeps the outer whitespace.
 	if raw := StripDefaults([]byte(` {"a":0} `), nil, zero, nil, PreserveWhitespace); string(raw) != "  " {
 		t.Errorf("premise: unchecked PreserveWhitespace = %q, want the two outer spaces", raw)
 	}
@@ -154,14 +145,12 @@ func TestStripDefaultsChecked(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 
-	// Malformed input is copied through verbatim by StripDefaults; the checked form
-	// reports it instead.
+	// StripDefaults copies malformed input through; the checked form reports it.
 	if _, err := StripDefaultsChecked([]byte(`{"a":`), nil, defaults, nil, AssumeCompact); !errors.Is(err, ErrInvalidJSON) {
 		t.Errorf("err = %v, want ErrInvalidJSON", err)
 	}
 
-	// Stripping the document down to nothing is a documented outcome, not an error:
-	// the caller is expected to test len() before forwarding the result.
+	// A document stripped to nothing is not an error.
 	got, err = StripDefaultsChecked([]byte(`{"a":{"b":0}}`), nil, defaults, nil, AssumeCompact)
 	if err != nil {
 		t.Fatalf("fully stripped document should not be an error, got %v", err)

@@ -8,11 +8,8 @@ import (
 	"time"
 )
 
-// pad returns a string long enough (>= 32 bytes) to exercise the SIMD path of
-// indexCloseOrEscape / indexStructural on amd64 and arm64.
+// longUnescaped is long enough (>= 32 bytes) to reach the scanners' SIMD path.
 func longUnescaped() string { return strings.Repeat("a", 40) }
-
-// --- ReadKey ---------------------------------------------------------------
 
 func TestReadKey(t *testing.T) {
 	tests := []struct {
@@ -51,8 +48,6 @@ func TestReadKey(t *testing.T) {
 	}
 }
 
-// --- ReadStringOrNull / ReadStringNoCopyOrNull -----------------------------
-
 func TestReadStringOrNull(t *testing.T) {
 	long := longUnescaped()
 	tests := []struct {
@@ -81,13 +76,10 @@ func TestReadStringOrNull(t *testing.T) {
 		{"bad unicode", `"\u00zz"`, "", 3, ErrBadUnicode},
 		{"truncated unicode", `"\u00`, "", 3, ErrTruncated},
 		{"truncated after escape", `"a\`, "", 3, ErrTruncated},
-		// Lone high surrogate not followed by a low surrogate: kept as the
-		// replacement rune rather than combined.
+		// A lone high surrogate becomes the replacement rune.
 		{"lone high surrogate", "\"\\ud83d\"", "�", 8, nil},
-		// High surrogate followed by a malformed second \u escape: the second
-		// escape's error is propagated.
+		// The second escape's error is propagated.
 		{"surrogate bad second escape", "\"\\ud83d\\uzzzz\"", "", 9, ErrBadUnicode},
-		// Escaped string left unterminated after a valid escape.
 		{"escaped then truncated", `"a\n`, "", 4, ErrTruncated},
 		{"bad null", `nul`, "", 0, ErrInvalidJSON},
 	}
@@ -115,8 +107,6 @@ func TestReadStringOrNull(t *testing.T) {
 		})
 	}
 }
-
-// --- ReadInt64OrNull -------------------------------------------------------
 
 func TestReadInt64OrNull(t *testing.T) {
 	tests := []struct {
@@ -156,8 +146,6 @@ func TestReadInt64OrNull(t *testing.T) {
 	}
 }
 
-// --- ReadUint64OrNull ------------------------------------------------------
-
 func TestReadUint64OrNull(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -192,8 +180,6 @@ func TestReadUint64OrNull(t *testing.T) {
 		})
 	}
 }
-
-// --- ReadNumberOrNull ------------------------------------------------------
 
 func TestReadNumberOrNull(t *testing.T) {
 	tests := []struct {
@@ -241,8 +227,6 @@ func TestReadNumberOrNull(t *testing.T) {
 	}
 }
 
-// --- ReadFloat64OrNull -----------------------------------------------------
-
 func TestReadFloat64OrNull(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -260,9 +244,8 @@ func TestReadFloat64OrNull(t *testing.T) {
 		{"null", `null`, 0, 4, nil},
 		{"zero", `0`, 0, 1, nil},
 		{"trailing", `1.5,`, 1.5, 3, nil},
-		// slow-path fallthrough: > 19 digits forces strconv.
+		// more than 19 digits forces strconv.
 		{"many digits", `12345678901234567890.5`, 12345678901234567890.5, 22, nil},
-		// big exponent forces slow path.
 		{"big exponent", `1e100`, 1e100, 5, nil},
 		{"exp out of fast range", `1e23`, 1e23, 4, nil},
 
@@ -285,11 +268,6 @@ func TestReadFloat64OrNull(t *testing.T) {
 		})
 	}
 }
-
-// ReadFloat64OrNull's fast path is exercised indirectly above, but verify it agrees with
-// the slow path and correctly declines out-of-range tokens. A token is "taken"
-// on the fast path when fast=true and the whole input was consumed.
-// --- ReadBoolOrNull --------------------------------------------------------
 
 func TestReadBoolOrNull(t *testing.T) {
 	tests := []struct {
@@ -326,8 +304,6 @@ func TestReadBoolOrNull(t *testing.T) {
 		})
 	}
 }
-
-// --- ReadTimeOrNull --------------------------------------------------------
 
 func TestReadTimeOrNull(t *testing.T) {
 	const ts = "2023-01-02T15:04:05Z"
@@ -392,9 +368,7 @@ func TestReadTimeOrNull(t *testing.T) {
 		}
 	})
 
-	// The fast path (parseRFC3339 with atoi2/atoi4) must agree with time.Parse on
-	// every shape, including malformed numeric fields that must be rejected so the
-	// result still matches the standard library (which the decoder falls back to).
+	// The fast path must agree with time.Parse, its fallback, on every shape.
 	t.Run("matches time.Parse", func(t *testing.T) {
 		cases := []string{
 			"2023-01-02T15:04:05Z",
@@ -425,9 +399,7 @@ func TestReadTimeOrNull(t *testing.T) {
 		}
 	})
 
-	// Fuzz the civil→Unix UTC fast path (daysFromCivil) across many dates,
-	// including every month, leap years, and century boundaries, against the
-	// standard library which it must reproduce exactly.
+	// Every month, leap years and century boundaries.
 	t.Run("daysFromCivil vs time.Parse", func(t *testing.T) {
 		for _, y := range []int{1, 1969, 1970, 1971, 2000, 2023, 2024, 2100, 2400, 9999} {
 			for m := 1; m <= 12; m++ {
@@ -446,8 +418,6 @@ func TestReadTimeOrNull(t *testing.T) {
 		}
 	})
 }
-
-// --- ReadTimeLaxOrNull -----------------------------------------------------
 
 func TestReadTimeLaxOrNull(t *testing.T) {
 	utc := func(s string) time.Time {
@@ -494,7 +464,7 @@ func TestReadTimeLaxOrNull(t *testing.T) {
 		}
 	})
 
-	// Values it cannot interpret return ErrBadTime (which lax decoding swallows).
+	// Values it cannot interpret return ErrBadTime.
 	for _, in := range []string{`"not-a-time"`, `"99"`, `42`, `999999999999999999999`} {
 		t.Run("bad "+in, func(t *testing.T) {
 			if _, _, err := ReadTimeLaxOrNull([]byte(in), 0); !errors.Is(err, ErrBadTime) {
@@ -504,9 +474,8 @@ func TestReadTimeLaxOrNull(t *testing.T) {
 	}
 }
 
-// TestReadTimeErrorRetainsNoAlias locks the error-path copy in ReadTimeOrNull:
-// the *time.ParseError it returns must not alias the input buffer, so a caller
-// holding the error while the buffer is reused sees a stable message.
+// TestReadTimeErrorRetainsNoAlias pins that the returned error does not alias the input, so
+// it survives the buffer's reuse.
 func TestReadTimeErrorRetainsNoAlias(t *testing.T) {
 	data := []byte(`"2023-13-45T99:99:99Z"`)
 	_, _, err := ReadTimeOrNull(data, 0)

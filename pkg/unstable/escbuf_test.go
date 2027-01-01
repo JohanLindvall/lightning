@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// BenchmarkEscapeScratch is the number the escbuf.go comment quotes: what one
-// escaped string's backing costs carved from a chunk versus made on its own.
+// BenchmarkEscapeScratch compares an escaped string's backing carved from a chunk with one
+// allocated on its own.
 func BenchmarkEscapeScratch(b *testing.B) {
 	doc := make([]byte, 64<<10)
 	b.Run("carve", func(b *testing.B) {
@@ -26,16 +26,9 @@ func BenchmarkEscapeScratch(b *testing.B) {
 
 var escapeSink []byte
 
-// TestEscapeScratchExclusive is the property the whole design rests on: two
-// carves never overlap, so one decoded string can never be written over by the
-// next one, and a carve's capacity stops at its own end so a caller's append
-// reallocates instead of reaching its neighbour.
-//
-// The check is on CONTENTS, not addresses: every buffer is filled with a mark
-// unique to its carve and kept alive to the end, so an overlap shows up as a
-// wrong byte. Comparing addresses instead is wrong and looks right — a buffer
-// the test does not retain is garbage, and a later chunk allocated at the same
-// address then reads as an "overlap" that never happened.
+// TestEscapeScratchExclusive pins that carves never overlap and that a carve's capacity stops
+// at its own end. Contents are compared, not addresses: a dropped buffer's address can be
+// reused legitimately.
 func TestEscapeScratchExclusive(t *testing.T) {
 	doc := make([]byte, 32<<10)
 	const carves = 4000
@@ -67,13 +60,12 @@ func TestEscapeScratchExclusive(t *testing.T) {
 	}
 }
 
-// TestEscapeScratchChunkBound pins the retention rule: a chunk is never larger
-// than the document it was made for, so decoding a small document cannot leave
-// a string pinning a large one.
+// TestEscapeScratchChunkBound pins that a chunk is never larger than its document, so that a
+// small document's string cannot pin a large one.
 func TestEscapeScratchChunkBound(t *testing.T) {
 	for _, docLen := range []int{16, 300, 4000, 100000} {
 		doc := make([]byte, docLen)
-		// Drain whatever chunk the pool holds so this document's size decides.
+		// Drain the pool so that this document's size decides.
 		for i := 0; i < 64; i++ {
 			buf, chunk, off := escapeScratch(doc, escapeMaxCarve)
 			escapeRelease(chunk, off, escapeMaxCarve, escapeMaxCarve)
@@ -103,9 +95,7 @@ func TestEscapeScratchChunkBound(t *testing.T) {
 	}
 }
 
-// TestEscapedStringsSurviveChunkReuse decodes many escaped strings out of one
-// document and checks every one of them still reads correctly afterwards — the
-// end-to-end form of the exclusivity property, through the real reader.
+// TestEscapedStringsSurviveChunkReuse checks exclusivity through the real reader.
 func TestEscapedStringsSurviveChunkReuse(t *testing.T) {
 	var sb strings.Builder
 	var want []string
@@ -134,11 +124,8 @@ func TestEscapedStringsSurviveChunkReuse(t *testing.T) {
 	}
 }
 
-// TestEscapeScratchConcurrent is why the chunk lives in a sync.Pool and not in a
-// package variable: run under -race, two goroutines carving at once out of a
-// package variable report a data race, and two carving out of the pool must not.
-// It also re-checks the values, since a lost bump would hand the same bytes to
-// two decodes and the corruption would be silent.
+// TestEscapeScratchConcurrent checks concurrent carves: run under -race, and with the values
+// compared, since bytes handed out twice would corrupt silently.
 func TestEscapeScratchConcurrent(t *testing.T) {
 	const goroutines, each = 8, 4000
 	doc := make([]byte, 32<<10)

@@ -91,8 +91,7 @@ func TestArrayEach(t *testing.T) {
 		}
 	})
 
-	// Strictness the callers rely on: a malformed array is an error, never a
-	// silently fused or dropped element.
+	// A malformed array is an error, never a silently fused or dropped element.
 	t.Run("missing comma", func(t *testing.T) {
 		err := ArrayEach([]byte(`[{"a":1} {"b":2}]`), func([]byte) error { return nil })
 		if !errors.Is(err, ErrInvalidJSON) {
@@ -140,9 +139,8 @@ func TestArrayEachCompactMatchesArrayEach(t *testing.T) {
 	}
 }
 
-// The differential the scanner readers are held to: whenever DecodeAny accepts
-// the document as an array, ArrayEach must accept it too and yield raw spans
-// that re-decode to exactly DecodeAny's elements.
+// Whenever DecodeAny accepts the document as an array, ArrayEach must too, with spans that
+// decode to DecodeAny's elements.
 func FuzzArrayEachMatchesDecodeAny(f *testing.F) {
 	for _, seed := range []string{
 		`[]`, `[1]`, `[1,2,3]`, `[ "a" , {"b": [1,2]} , null , true ]`,

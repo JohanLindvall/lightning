@@ -8,30 +8,18 @@ GLOBL cbcClose<>(SB), RODATA|NOPTR, $32
 
 // func countKernel(data []byte, i int, c byte, hint bool) (rb, n int)
 //
-// Scans data[i:] for the first ']' and returns its offset from i — what
-// bytes.IndexByte(data[i:], ']') returns — and the number of c bytes before it;
-// rb is -1 and n is 0 when there is no ']'. One pass and one call where the
-// presize counters it serves made two library calls over the same bytes
-// (IndexByte, then Count over the span it found), each with its own dispatch
-// and setup; for the 3- and 4-element coordinate arrays that dominate
-// marine_ik that setup was most of the count.
+// Returns the offset from i of the first ']' in data[i:] and the number of c bytes before
+// it; rb is -1 and n is 0 when there is no ']'. With hint, n is instead the element count
+// CountArrayScalars wants: the commas plus one, clamped to (rb+1)/2, or for a span with
+// no comma 1 if it holds a byte above 0x20 (SkipWS's whitespace rule) and 0 if it is
+// blank.
 //
-// With hint set n is instead the element count
-// CountArrayScalars wants: the commas plus one clamped to (rb+1)/2, and for a
-// span with no comma 1 if it holds a byte above 0x20 — this library's whitespace rule, the one
-// SkipWS applies between tokens — and 0 if it is blank. That decision was a Go
-// loop, and it was what kept CountArrayScalars from inlining into the batch
-// readers; here it is a walk that stops at the first non-blank byte, which in
-// a one-element array is the element's first byte.
+// AVX2 takes 32 bytes a step, and 64 after the first 128. The last < 32 bytes are the buffer's last 32, the lanes
+// before the cursor shifted out of both masks. A buffer under 32 bytes, or a host without
+// AVX2, takes 16-byte SSE2 blocks and then bytes.
 //
-// AVX2 (·useCountAVX2) takes 32 bytes a step: one compare for ']' and one for
-// c, and the step that holds the ']' counts only the c lanes below it (BZHI).
-// The last < 32 bytes are the buffer's LAST 32 with the lanes before the
-// cursor shifted out of both masks, so a buffer of 32 bytes or more has no
-// byte loop at all; a shorter one, or a host without AVX2, is walked a byte at
-// a time.
-//
-// Registers: DX start pointer, R8 cursor, R9 end, R10 count, R11 c, R12 hint.
+// Registers: DX start pointer, R8 cursor, R9 end, R10 count, R11 c, R12 hint,
+// BX the last start of a block, SI of a block before the pairs.
 TEXT ·countKernel(SB), NOSPLIT, $0-56
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), CX
@@ -46,22 +34,19 @@ TEXT ·countKernel(SB), NOSPLIT, $0-56
 	MOVQ    R8, DX
 	MOVBLZX ·useCountAVX2(SB), AX
 	TESTL   AX, AX
-	JZ      cbc_bytes
+	JZ      cbc_sse
 	CMPQ    CX, $32
-	JLT     cbc_bytes
+	JLT     cbc_sse
 	VMOVDQU cbcClose<>(SB), Y0
-	// c is broadcast straight from the frame. It was MOVQ R11, X1 and a
-	// broadcast from X1, and MOVQ to an X register is a LEGACY SSE
-	// instruction: executed after the load above has made the upper halves
-	// of the vector registers dirty, it takes an SSE/AVX transition assist on
-	// Intel cores (assists.sse_avx_mix) — once per call, which is once per
-	// presized array: 2,600 a decode on update_center, +31% cycles on
-	// Meteor Lake. AMD does not penalise the mix, so it measured clean on
-	// Zen 4. Nothing in this function may be a non-VEX vector instruction.
+	// Broadcast from the frame: a GP-to-X MOVQ is legacy SSE, which Intel penalises while
+	// the upper vector halves are dirty.
 	VPBROADCASTB c+32(FP), Y1
 	LEAQ    -32(R9), BX             // the last start of a full block
 	CMPQ    R8, BX
 	JHI     cbc_tail
+	LEAQ    96(DX), SI              // short arrays do not repay the pairs' setup
+	CMPQ    SI, BX
+	CMOVQHI BX, SI
 cbc_loop:
 	VMOVDQU  (R8), Y2
 	VPCMPEQB Y0, Y2, Y3
@@ -73,6 +58,41 @@ cbc_loop:
 	POPCNTL  CX, CX
 	ADDQ     CX, R10
 	ADDQ     $32, R8
+	CMPQ     R8, SI
+	JLS      cbc_loop
+	MOVQ     BX, SI
+	LEAQ     -32(BX), AX            // the last start of two blocks
+	CMPQ     R8, AX
+	JHI      cbc_single
+	// Two blocks a step until one holds the ']', the count summed in Y6.
+	VPXOR    Y6, Y6, Y6
+	VPXOR    Y7, Y7, Y7
+cbc_loop64:
+	VMOVDQU  (R8), Y2
+	VMOVDQU  32(R8), Y3
+	VPCMPEQB Y0, Y2, Y4
+	VPCMPEQB Y0, Y3, Y5
+	VPOR     Y4, Y5, Y5
+	VPMOVMSKB Y5, CX
+	TESTL    CX, CX
+	JNZ      cbc_sum
+	VPCMPEQB Y1, Y2, Y2
+	VPCMPEQB Y1, Y3, Y3
+	VPADDB   Y2, Y3, Y3             // -1 per c
+	VPSUBB   Y3, Y7, Y3
+	VPSADBW  Y7, Y3, Y3
+	VPADDQ   Y3, Y6, Y6
+	ADDQ     $64, R8
+	CMPQ     R8, AX
+	JLS      cbc_loop64
+cbc_sum:
+	VEXTRACTI128 $1, Y6, X2
+	VPADDQ   X2, X6, X2
+	VPSRLDQ  $8, X2, X3
+	VPADDQ   X3, X2, X2
+	VMOVQ    X2, AX
+	ADDQ     AX, R10
+cbc_single:
 	CMPQ     R8, BX
 	JLS      cbc_loop
 cbc_tail:
@@ -109,10 +129,8 @@ cbc_hint:
 	TESTQ    R10, R10
 	JZ       cbc_blank
 	INCQ     R10                    // elements = commas + 1
-	// Clamp to the element count the span can hold: n elements need n-1
-	// commas and a byte each, so rb >= 2n-1 and n <= (rb+1)/2 (see
-	// CountArrayScalars for why this bound matters and never clips an
-	// honest count).
+	// n elements need n-1 commas and a byte each, so n <= (rb+1)/2. The result sizes an
+	// allocation; see CountArrayScalars.
 	LEAQ     1(AX), BX
 	SHRQ     $1, BX
 	CMPQ     R10, BX
@@ -120,9 +138,7 @@ cbc_hint:
 	MOVQ     R10, n+48(FP)
 	RET
 cbc_blank:
-	// No comma before the ']' at DX+AX: one element unless every byte is
-	// whitespace. The walk stops at the first byte above 0x20, which in any
-	// one-element array is the element's first byte.
+	// No comma before the ']' at DX+AX: one element unless every byte is whitespace.
 	LEAQ     (DX)(AX*1), BX
 cbc_blankloop:
 	CMPQ     DX, BX
@@ -137,6 +153,39 @@ cbc_empty:
 	MOVQ     $0, n+48(FP)
 	RET
 
+cbc_sse:
+	// Whole 16-byte blocks without a ']'; the byte loop finishes the one that holds it. The
+	// count is summed in X5 because SSE2 has no POPCNT.
+	LEAQ    -16(R9), BX
+	CMPQ    R8, BX
+	JHI     cbc_bytes
+	MOVQ    R11, X1
+	PUNPCKLBW X1, X1
+	PSHUFLW $0, X1, X1
+	PUNPCKLQDQ X1, X1
+	PXOR    X0, X0
+	PXOR    X5, X5
+cbc_sse_loop:
+	MOVOU   (R8), X2
+	MOVOU   X2, X3
+	PCMPEQB cbcClose<>(SB), X3
+	PMOVMSKB X3, AX
+	TESTL   AX, AX
+	JNZ     cbc_sse_done
+	PCMPEQB X1, X2                  // -1 per c
+	PXOR    X4, X4
+	PSUBB   X2, X4
+	PSADBW  X0, X4
+	PADDQ   X4, X5
+	ADDQ    $16, R8
+	CMPQ    R8, BX
+	JLS     cbc_sse_loop
+cbc_sse_done:
+	PSHUFD  $0xee, X5, X4
+	PADDQ   X4, X5
+	MOVQ    X5, R10
+	CMPQ    R8, R9
+	JEQ     cbc_notfound
 cbc_bytes:
 	MOVBLZX (R8), AX
 	CMPL    AX, $0x5d

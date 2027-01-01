@@ -7,10 +7,8 @@ import (
 	"testing"
 )
 
-// unescapeCases is the shared corpus of UnescapeString inputs: in is a JSON
-// string body (escapes intact), want is its decoded form, and wantErr marks
-// malformed input. Test_unit_EscapeString reuses the valid cases to check the
-// escaper and to round-trip escape against unescape over these inputs.
+// unescapeCases is shared with Test_unit_EscapeString: in is a JSON string body, want its
+// decoded form.
 var unescapeCases = []struct {
 	name    string
 	in      string
@@ -89,8 +87,6 @@ func TestUnescapeStringInto(t *testing.T) {
 	}
 }
 
-// TestUnescapeStringIntoMatchesUnescapeString runs both decoders over the
-// same inputs and requires identical results.
 func TestUnescapeStringIntoMatchesUnescapeString(t *testing.T) {
 	inputs := []string{
 		"",
@@ -117,8 +113,7 @@ func TestUnescapeStringIntoMatchesUnescapeString(t *testing.T) {
 	}
 }
 
-// TestUnescapeStringMatchesStdlib cross-checks the decoder against
-// encoding/json for a range of inputs by wrapping each body in quotes.
+// TestUnescapeStringMatchesStdlib compares the decoder with encoding/json.
 func TestUnescapeStringMatchesStdlib(t *testing.T) {
 	bodies := []string{
 		"",
@@ -143,9 +138,7 @@ func TestUnescapeStringMatchesStdlib(t *testing.T) {
 	}
 }
 
-// Realistic benchmark corpus: string values of the kind that actually show up
-// in JSON payloads, covering the no-escape fast path (which aliases the input)
-// and the allocating escape path at a few representative escape densities.
+// benchCases cover the no-escape path, which aliases the input, and several escape densities.
 var benchCases = []struct {
 	name string
 	in   []byte
@@ -180,9 +173,7 @@ func BenchmarkUnescapeString(b *testing.B) {
 	}
 }
 
-// BenchmarkUnescapeStringInto measures the allocation-free decoder writing into
-// a reusable out buffer (sized once with cap >= len(in)). in is left unchanged,
-// so no per-iteration restore is needed.
+// BenchmarkUnescapeStringInto decodes into a reused buffer and leaves in unchanged.
 func BenchmarkUnescapeStringInto(b *testing.B) {
 	for _, bc := range benchCases {
 		b.Run(bc.name, func(b *testing.B) {
@@ -211,7 +202,6 @@ func TestValid(t *testing.T) {
 		if !Valid([]byte(s)) {
 			t.Errorf("Valid(%q) = false, want true", s)
 		}
-		// Cross-check against the standard library.
 		if !stdjson.Valid([]byte(s)) {
 			t.Fatalf("bad test case %q: stdlib disagrees", s)
 		}
@@ -226,9 +216,8 @@ func TestValid(t *testing.T) {
 	}
 }
 
-// TestSentinelsMatchable locks the package's error contract: every sentinel a
-// pkg/json function can return must be matchable with errors.Is against this
-// package's re-exports, without importing pkg/unstable.
+// TestSentinelsMatchable checks that every sentinel a pkg/json function can return matches
+// this package's re-exports with errors.Is.
 func TestSentinelsMatchable(t *testing.T) {
 	if _, err := ParseFloat([]byte("abc")); !errors.Is(err, ErrBadNumber) {
 		t.Errorf("ParseFloat bad number: got %v, want ErrBadNumber", err)
@@ -242,7 +231,7 @@ func TestSentinelsMatchable(t *testing.T) {
 	if _, err := UnescapeString([]byte(`a\uZZZZ`)); !errors.Is(err, ErrBadUnicode) {
 		t.Errorf("UnescapeString bad unicode: got %v, want ErrBadUnicode", err)
 	}
-	// Get: a missing key vs descent through a non-object are distinct errors.
+	// A missing key and descent through a non-object are distinct errors.
 	if _, _, err := Get([]byte(`{"a":5}`), "b"); !errors.Is(err, ErrKeyNotFound) {
 		t.Errorf("Get missing key: got %v, want ErrKeyNotFound", err)
 	}

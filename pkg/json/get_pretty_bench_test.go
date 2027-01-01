@@ -7,10 +7,8 @@ import (
 	"testing"
 )
 
-// prettyDoc builds an indented (pretty-printed) record of nrec nested records,
-// the shape whose inter-token whitespace runs (newline + indentation) the
-// walkers pay for on every member. The interesting keys sit at the end so a
-// lookup walks the whole document.
+// prettyDoc builds an indented document of nrec nested records, with the interesting keys at
+// the end so that a lookup walks all of it.
 func prettyDoc(b testing.TB, nrec int) []byte {
 	var sb bytes.Buffer
 	sb.WriteString(`{`)
@@ -25,10 +23,8 @@ func prettyDoc(b testing.TB, nrec int) []byte {
 	return out.Bytes()
 }
 
-// BenchmarkGetManyPretty and friends measure the non-compact walkers on
-// pretty-printed input — the workload the *Compact variants exclude and no
-// other committed benchmark covers. The compact walkers never scan whitespace,
-// so any change to inter-token skipping shows up here first.
+// BenchmarkGetManyPretty and friends measure the non-compact walkers on pretty-printed input,
+// where inter-token whitespace dominates.
 func BenchmarkGetManyPretty(b *testing.B) {
 	doc := prettyDoc(b, 60)
 	keys := []string{"target", "last"}

@@ -10,18 +10,14 @@ import (
 	"testing"
 )
 
-// geoDocStd and pointRingStd are the methodless twins
-// TestFloat64PointsMatchStdlib compares with (see
-// TestStdlibTwinsAreReflectionOnly).
+// Methodless twins; see TestStdlibTwinsAreReflectionOnly.
 type geoDocStd GeoDoc
 
 type pointRingStd PointRing
 
-// geoNum draws a number from both sides of the points walk's line: shapes it
-// converts (15-digit coordinates, shortest forms, integers, signed zeros) and
-// shapes it hands back to the scalar reader (exponents, 20+ digits, and the
-// Eisel-Lemire cases eiselLemire64 refines, which cluster on values exact in
-// binary like 1234567890123456.5).
+// geoNum draws both numbers the SIMD points walk converts and numbers it hands back to
+// the scalar reader: exponents, 20+ digits, and the Eisel-Lemire cases eiselLemire64
+// refines.
 func geoNum(rng *rand.Rand) string {
 	switch r := rng.Intn(24); {
 	case r < 8:
@@ -38,8 +34,8 @@ func geoNum(rng *rand.Rand) string {
 	}
 }
 
-// geoRing builds a ring of count points of n numbers each; odd mixes in
-// nulls and points of the wrong length, which decode like any fixed array.
+// geoRing builds a ring of count points of n numbers each; odd mixes in nulls and
+// points of the wrong length.
 func geoRing(rng *rand.Rand, n, count int, odd bool) string {
 	var b strings.Builder
 	b.WriteByte('[')
@@ -68,9 +64,8 @@ func geoRing(rng *rand.Rand, n, count int, odd bool) string {
 	return b.String()
 }
 
-// sameFloats compares two point slices bit for bit, treating nil and empty
-// as equal: lightning leaves a fresh target nil for [] where encoding/json
-// makes it empty, a difference the rest of the package already documents.
+// sameFloats compares bit for bit, treating nil and empty as equal: lightning leaves a
+// fresh target nil for [].
 func sameFloats[T [2]float64 | [3]float64](a, b []T) bool {
 	if len(a) != len(b) {
 		return false
@@ -98,14 +93,9 @@ func sameGeo(a, b GeoDoc) bool {
 	return true
 }
 
-// TestFloat64PointsMatchStdlib holds the generated decode of [][N]float64 —
-// unstable.DecodeFloat64Points, whose SIMD points walk takes runs of points in
-// one call and hands every other shape back to the per-point reader — to
-// encoding/json: in a field, nested in a polygon, under lax and at a named
-// root; over rings of every size and separator, numbers either side of the
-// walk's line, nulls and wrong-length points; fresh and reused; and, for
-// malformed documents (truncated, a trailing comma, a missing comma), in
-// agreeing that they are errors.
+// TestFloat64PointsMatchStdlib compares DecodeFloat64Points with encoding/json as a
+// field, nested, lax and at a root, on fresh and reused targets, and requires malformed
+// documents to fail in both.
 func TestFloat64PointsMatchStdlib(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
 	size := func() int {
@@ -127,11 +117,11 @@ func TestFloat64PointsMatchStdlib(t *testing.T) {
 			doc, malformed = doc[:rng.Intn(len(doc))], true
 		case 1:
 			if k := strings.Index(doc, "]]"); k >= 0 {
-				doc, malformed = doc[:k]+"],]"+doc[k+2:], true // a trailing comma in a ring
+				doc, malformed = doc[:k]+"],]"+doc[k+2:], true // trailing comma in a ring
 			}
 		case 2:
 			if k := strings.LastIndex(doc, "],["); k >= 0 {
-				doc, malformed = doc[:k]+"] ["+doc[k+3:], true // a missing comma between points
+				doc, malformed = doc[:k]+"] ["+doc[k+3:], true // missing comma between points
 			}
 		}
 		var got GeoDoc
@@ -147,10 +137,8 @@ func TestFloat64PointsMatchStdlib(t *testing.T) {
 		if !sameGeo(got, GeoDoc(want)) {
 			t.Fatalf("iteration %d: decoded differently from encoding/json on %.300q", it, doc)
 		}
-		// Reused: decoding into last round's value must replace its rings,
-		// as encoding/json does. Nulls are left out: a null point in a reused
-		// slot is where the two already part (encoding/json leaves the slot's
-		// old values, this zeroes it).
+		// Nulls are left out of reuse: encoding/json keeps a reused slot's old values
+		// for a null point, lightning zeroes it.
 		if !odd {
 			rerr := prev.UnmarshalJSON([]byte(doc))
 			serr := json.Unmarshal([]byte(doc), &prevStd)
@@ -160,7 +148,6 @@ func TestFloat64PointsMatchStdlib(t *testing.T) {
 		}
 	}
 
-	// A named root, and a lax field given something that is not a ring.
 	for it := 0; it < 300; it++ {
 		ring := geoRing(rng, 2, size(), rng.Intn(3) == 0)
 		var got PointRing

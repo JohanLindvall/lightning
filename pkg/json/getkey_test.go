@@ -2,14 +2,9 @@ package json
 
 import "testing"
 
-// TestEscapedKeysAllReaders covers the fallback half of the inlined key read in
-// get.go. The fast path handles a key with no backslash by aliasing it out of the
-// input; anything escaped drops to unstable.ReadKey, which decodes it. A bug in
-// that split would be silent — the key simply would not match — so every reader is
-// checked, with the escaped keys placed after a plain one so the fast path runs
-// first and the fallback is genuinely reached mid-object.
+// TestEscapedKeysAllReaders covers the fallback of get.go's inlined key read, which hands a
+// key with a backslash to unstable.ReadKey. A bug there would only show as a key not found.
 func TestEscapedKeysAllReaders(t *testing.T) {
-	// `esc"key` needs a real escape; "tab\there" decodes to a control byte; and
 	// `sl/ash` uses \/, an escape whose decoded byte needs none.
 	doc := []byte(`{"plain":1,"esc\"key":2,"tab\there":3,"sl\/ash":4,` +
 		`"nest":{"in\"ner":5}}`)
@@ -26,7 +21,7 @@ func TestEscapedKeysAllReaders(t *testing.T) {
 				t.Errorf("Lookup(%q) = %s, %v; want %s", tc.key, got, err, tc.want)
 			}
 		}
-		// An escaped key one level down, reached through objectField's descent.
+		// One level down, through objectField's descent.
 		if got, err := Lookup(doc, "nest", `in"ner`); err != nil || string(got) != "5" {
 			t.Errorf(`Lookup(nest, in"ner) = %s, %v; want 5`, got, err)
 		}
@@ -76,16 +71,11 @@ func TestEscapedKeysAllReaders(t *testing.T) {
 	})
 }
 
-// TestMalformedKeysAllReaders checks the inlined fast path does not swallow a bad
-// key: the close-quote test must fail for a truncated or badly escaped key and hand
-// off to unstable.ReadKey, which reports it. Aliasing past the end instead would be
-// a memory-safety bug, so this is the important half.
+// TestMalformedKeysAllReaders checks that the inlined fast path hands a truncated or badly
+// escaped key to unstable.ReadKey instead of aliasing past the end.
 func TestMalformedKeysAllReaders(t *testing.T) {
-	// The looked-up key is absent from every document, so each reader has to walk
-	// all the way onto the malformed key rather than stopping early. (Get and
-	// GetMany deliberately return as soon as the requested keys are found and do not
-	// validate the rest of the object, so asking for a key that appears *before* the
-	// damage would succeed by design.)
+	// Absent from every document: readers return once the requested keys are found, so a
+	// present key would hide the damage after it.
 	const absent = "zzz"
 	for _, bad := range []string{
 		`{"unterminated`,      // no close quote at all

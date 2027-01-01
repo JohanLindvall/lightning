@@ -23,7 +23,6 @@ var anyReaders = []struct {
 	{"number_compact", true, DecodeValueNumberCompact},
 }
 
-// stdAny is the oracle: encoding/json shares nothing with the decoder.
 func stdAny(t testing.TB, doc []byte, number bool) any {
 	t.Helper()
 	dec := stdjson.NewDecoder(bytes.NewReader(doc))
@@ -37,9 +36,9 @@ func stdAny(t testing.TB, doc []byte, number bool) any {
 	return v
 }
 
-// randomAny writes a random document whose shapes straddle every size the
-// state treats specially: the co-allocated short arrays, the eight-member map
-// group, the box and header chunks, the carve limit and the key length limit.
+// randomAny writes a random document whose sizes straddle those the state treats specially:
+// co-allocated short arrays, the eight-member map group, the box and header chunks, the carve
+// limit and the key length limit.
 func randomAny(r *rand.Rand, b *bytes.Buffer, depth int) {
 	sizes := []int{0, 1, 2, 3, 4, 5, 8, 9, 17, 70}
 	switch k := r.Intn(8); {
@@ -50,8 +49,8 @@ func randomAny(r *rand.Rand, b *bytes.Buffer, depth int) {
 			if j > 0 {
 				b.WriteByte(',')
 			}
-			// Few distinct names, so keys repeat across objects, and collide
-			// with one another inside one (the last value must win).
+			// Few distinct names, so that keys repeat across objects and within one, where the
+			// last value must win.
 			key := strings.Repeat("k", r.Intn(40)) + fmt.Sprint(r.Intn(100))
 			fmt.Fprintf(b, "%q:", key)
 			randomAny(r, b, depth-1)
@@ -78,9 +77,8 @@ func randomAny(r *rand.Rand, b *bytes.Buffer, depth int) {
 	}
 }
 
-// Every value carved from a chunk, and every stack a decode shares with its
-// predecessors, must still hold what was decoded after later decodes and
-// collections have run over the same pooled state.
+// Values carved from a chunk must survive later decodes and collections over the same pooled
+// state.
 func TestAnyStateValuesSurviveReuse(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	type kept struct {
@@ -118,8 +116,8 @@ func TestAnyStateValuesSurviveReuse(t *testing.T) {
 	}
 }
 
-// Appending to a decoded slice must move it, never write into a neighbor —
-// for the short arrays whose header and elements are one object too.
+// Appending to a decoded slice must move it, never write into a neighbor, also for the short
+// arrays allocated together with their header.
 func TestAnyArraysAreExact(t *testing.T) {
 	for n := 1; n <= 9; n++ {
 		doc := []byte("[" + strings.Repeat("7,", n-1) + "7]")
@@ -138,7 +136,6 @@ func TestAnyArraysAreExact(t *testing.T) {
 	}
 }
 
-// Keys the remembered head, tail and slot cannot tell apart are still distinct.
 func TestAnyKeysDifferingInTheMiddle(t *testing.T) {
 	doc := []byte(`[{"abcdefgh-1-stuvwxyz":1,"abcdefgh-2-stuvwxyz":2},{"abcdefgh-1-stuvwxyz":3},{"":4,"a":5,"a\u0000":6}]`)
 	got, _, err := DecodeValue(doc, 0)
@@ -173,10 +170,8 @@ func TestAnyStateReleasesValues(t *testing.T) {
 	}
 }
 
-// The run kernel converts number arrays into the box chunk. With it on and
-// off the decode must agree on the value, the error and the offset, at every
-// length around the chunk, with each element kind the kernel hands back at
-// each position, and at every truncation.
+// The run kernel converts number arrays into the box chunk. On and off must agree on value,
+// error and offset at every length around the chunk, for each element kind it hands back.
 func TestDecodeValueFloatRuns(t *testing.T) {
 	if !useFloatRun {
 		t.Skip("no run kernel")
@@ -201,8 +196,7 @@ func TestDecodeValueFloatRuns(t *testing.T) {
 			}
 		}
 	}
-	// Without the padding the kernel runs out of window before the array ends,
-	// inside the whitespace of the wider separators.
+	// Without the padding the kernel runs out of window before the array ends.
 	for _, sep := range []string{",", ", ", "  ,  ", "," + strings.Repeat(" ", 150)} {
 		for _, n := range []int{1, 2, 3, 15, 16, 17, 47, 48, 49, 63, 64, 65, 66, 130, 200} {
 			elems := make([]string, n)

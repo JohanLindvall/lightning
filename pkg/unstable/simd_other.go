@@ -5,13 +5,12 @@ import (
 	"encoding/binary"
 )
 
-// SWAR (SIMD-within-a-register) helpers operating on eight packed bytes at once,
-// used by indexEscapeScalar. escSwarHasLess reports (nonzero, high bit per lane)
-// whether any byte lane of v is < n (1 <= n <= 128); escSwarHasByte reports
-// whether any lane equals b.
+// SWAR helpers over eight packed bytes. escSwarHasLess flags, with the lane's high bit,
+// the lanes of v below n (1 <= n <= 128); escSwarHasByte those equal to b. Only the
+// lowest set bit is exact: a borrow out of a matching lane can flag the one above it.
 const (
-	escSwarLo = 0x0101010101010101 // 1 in every byte lane
-	escSwarHi = 0x8080808080808080 // high bit of every byte lane
+	escSwarLo = 0x0101010101010101
+	escSwarHi = 0x8080808080808080
 )
 
 func escSwarHasLess(v, n uint64) uint64 { return (v - escSwarLo*n) & ^v & escSwarHi }
@@ -20,21 +19,14 @@ func escSwarHasByte(v uint64, b byte) uint64 {
 	return (x - escSwarLo) & ^x & escSwarHi
 }
 
-// SwarNeedsEscape reports (nonzero, high bit per matching lane) which of the
-// eight packed bytes in v JSON string encoding must escape — a control byte
-// < 0x20, '"' or '\\'. It is the one shared spelling of that predicate:
-// indexEscapeScalar's clean-run scan and pkg/json's escape-walk per-run probe
-// (escapeValidInto, and via SwarNeedsEscapeOrNonASCII below, EscapeStringInto)
-// all build on it, so the escape byte set lives in one place. Pure bit math
-// with no calls, so it inlines into all of them (the escape walks' gates depend
-// on that — re-check -gcflags=-m if this grows).
+// SwarNeedsEscape is nonzero if JSON string encoding must escape any of the eight packed
+// bytes in v: a control byte < 0x20, '"' or '\\'. The lowest set bit marks the first such
+// lane. It must stay inlinable.
 func SwarNeedsEscape(v uint64) uint64 {
 	return escSwarHasLess(v, 0x20) | escSwarHasByte(v, '"') | escSwarHasByte(v, '\\')
 }
 
-// indexEscapeScalar is the portable fallback for indexEscape: it returns the index
-// of the first byte that JSON string encoding must escape — a control byte < 0x20,
-// '"' or '\\' — or len(b) if none, scanning eight bytes at a time via SWAR.
+// indexEscapeScalar is the portable form of indexEscape.
 func indexEscapeScalar(b []byte) int {
 	i := 0
 	for ; i+8 <= len(b); i += 8 {
@@ -51,31 +43,15 @@ func indexEscapeScalar(b []byte) int {
 	return i
 }
 
-// SwarNeedsEscapeOrNonASCII is SwarNeedsEscape widened by the non-ASCII lanes
-// (high bit set): a nonzero result means some lane JSON string encoding must
-// escape OR is >= 0x80, and the LOWEST set bit marks the first such lane. It is
-// the predicate behind EscapeStringInto's UTF-8 handling: the escape walk runs
-// on it until the first non-ASCII byte decides (once, via utf8.Valid) whether
-// the rest of the input is clean UTF-8 or needs U+FFFD substitution.
-//
-// Contract: only the LOWEST set bit is meaningful — higher bits may be false
-// positives. The has-less trick's `&^ v` term exists to keep a borrow out of a
-// lane whose own value is >= 0x20 from flagging it; dropping it and OR-ing v
-// instead makes the widened predicate one op CHEAPER than SwarNeedsEscape
-// itself ((v-0x20·lo)|v vs (v-0x20·lo)&^v, then &hi either way). The dropped
-// term readmits exactly two lane kinds: high-bit lanes (wanted) and a lane
-// whose 0x20-subtraction borrowed from a LOWER underflowing lane — and such a
-// lower lane is < 0x20, i.e. a true match below the false positive, so
-// TrailingZeros64 never lands on the false one. Both callers (EscapeStringInto's
-// per-run probe, indexEscapeNonASCIIScalar's word loop) take only the first
-// match. Same inlining constraint as SwarNeedsEscape: pure bit math, no calls.
+// SwarNeedsEscapeOrNonASCII is SwarNeedsEscape widened to bytes >= 0x80. Only the lowest
+// set bit is meaningful. ORing v in, in place of escSwarHasLess's &^ v, flags the
+// non-ASCII lanes, and otherwise only lanes that a lower match borrowed from. It must
+// stay inlinable.
 func SwarNeedsEscapeOrNonASCII(v uint64) uint64 {
 	return ((v-escSwarLo*0x20)|v)&escSwarHi | escSwarHasByte(v, '"') | escSwarHasByte(v, '\\')
 }
 
-// indexEscapeNonASCIIScalar is the portable fallback for indexEscapeNonASCII:
-// indexEscapeScalar's scan with the widened SwarNeedsEscapeOrNonASCII predicate —
-// the first escape byte or non-ASCII byte (>= 0x80), or len(b) if neither.
+// indexEscapeNonASCIIScalar is the portable form of indexEscapeNonASCII.
 func indexEscapeNonASCIIScalar(b []byte) int {
 	i := 0
 	for ; i+8 <= len(b); i += 8 {
@@ -92,18 +68,10 @@ func indexEscapeNonASCIIScalar(b []byte) int {
 	return i
 }
 
-// The generic, architecture-independent scalar implementations of the SIMD scan
-// primitives. The amd64 (SSE2/AVX2) and arm64 (NEON, or SVE2 where the core has
-// it) dispatchers fall back to these for short buffers, and on architectures with
-// no SIMD version they are the sole implementation (simd_scalar.go is the dispatch
-// file that routes to them). TestIndexFunctionsMatchScalar checks the SIMD
-// routines against them, and the per-arch TestIndexVariantsFlip tests each
-// dispatch arm separately — a scanner with more than one vector body would
-// otherwise have only the host's preferred one covered.
+// The scalar forms of the scanners: the whole implementation on architectures without
+// SIMD, and the oracle the SIMD bodies are tested against.
 
-// indexCloseOrEscapeScalar is the portable fallback for indexCloseOrEscape: it
-// returns the index of the first '"' or '\\' in b, or len(b) if neither is
-// present, using the runtime's (already SIMD-optimized) bytes.IndexByte.
+// indexCloseOrEscapeScalar is the portable form of indexCloseOrEscape.
 func indexCloseOrEscapeScalar(b []byte) int {
 	q := bytes.IndexByte(b, '"')
 	if q < 0 {
@@ -118,8 +86,8 @@ func indexCloseOrEscapeScalar(b []byte) int {
 	return q
 }
 
-// indexStructuralScalar is the portable fallback for indexStructural: it returns
-// the index of the first '{', '}', '[', ']' or '"' in b, or len(b) if none.
+// indexStructuralScalar returns the index of the first '{', '}', '[', ']' or '"' in b, or
+// len(b) if there is none.
 func indexStructuralScalar(b []byte) int {
 	for i := 0; i < len(b); i++ {
 		switch b[i] {

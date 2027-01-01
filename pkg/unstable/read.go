@@ -6,9 +6,9 @@ import (
 	"unsafe"
 )
 
-// ReadKey reads a JSON object key (a quoted string) at data[i] without
-// allocating. Keys are assumed not to contain backslash escapes; if they do,
-// the slow path is taken.
+// ReadKey reads a JSON object key (a quoted string) at data[i]. A key without escapes
+// aliases data, so the caller must keep data unchanged while it is in use; one with
+// escapes is a new string.
 func ReadKey(data []byte, i int) (string, int, error) {
 	if uint(i) >= uint(len(data)) || data[i] != '"' {
 		return "", i, ErrInvalidJSON
@@ -24,53 +24,33 @@ func ReadKey(data []byte, i int) (string, int, error) {
 	return unsafeStr(data[i:e]), e + 1, nil
 }
 
-// ReadStringOrNull reads a JSON string (or null) at data[i], copying the bytes
-// into a fresh string.
+// ReadStringOrNull reads a JSON string (or null, as "") at data[i], copying it out of
+// data.
 //
-// String bytes are returned verbatim: this decodes escapes but never inspects
-// the UTF-8 of the literal runs between them, so raw invalid UTF-8 in the input
-// reaches the Go string unchanged ("a\xffb" stays "a\xffb"), where
-// encoding/json coerces the same input to "a\uFFFDb". Passing the bytes
-// through is the cheaper and the more faithful of the two — no re-encode, and a
-// caller that cares can run utf8.ValidString — but it does mean a decoded
-// string is not guaranteed to be well-formed UTF-8. Every string path here
-// shares the property because they share these scanners —
-// ReadStringNoCopyOrNull, ReadStringDestructiveOrNull, ReadKey, the dynamic
-// DecodeValue, and decodeEscaped's literal runs — and
-// TestStringsPassInvalidUTF8Through pins it across all of them. Only the
-// \uXXXX decoder normalizes: an unpaired surrogate escape becomes U+FFFD,
-// matching encoding/json, since there is no other way to encode it.
+// Like every string reader here it passes invalid UTF-8 through unchanged, where
+// encoding/json substitutes U+FFFD, so the result is not guaranteed to be valid UTF-8. An
+// unpaired surrogate escape does become U+FFFD, as in encoding/json.
 func ReadStringOrNull(data []byte, i int) (string, int, error) {
 	return readString[copied](data, i)
 }
 
-// ReadStringNoCopyOrNull is like ReadStringOrNull but, for strings without
-// escapes, returns a string that aliases data rather than copying it, so the
-// caller must keep data unchanged while the string is in use. Strings
-// containing escapes still allocate, since they cannot be represented as a
-// slice of the input.
+// ReadStringNoCopyOrNull is ReadStringOrNull except that a string without escapes aliases
+// data, so the caller must keep data unchanged while it is in use. A string with escapes
+// is still allocated.
 func ReadStringNoCopyOrNull(data []byte, i int) (string, int, error) {
 	return readString[aliased](data, i)
 }
 
-// ReadStringDestructiveOrNull is ReadStringNoCopyOrNull but, for a string that
-// contains escapes, unescapes it *in place* — overwriting the escaped bytes of
-// data with the decoded ones — instead of allocating a scratch buffer, and aliases
-// the result. The unescaped form is never longer than the escaped body, so it fits
-// within the body's bytes; the rest of the body is left as overwritten garbage and
-// the closing quote (which the write cursor never reaches) still bounds the value.
-// This DESTROYS the input document: the bytes of every escaped string are clobbered
-// and any other alias into the same region (an overlapping nocopy value) is
-// invalidated. It is the //lightning:destructive counterpart of the nocopy reader,
-// for callers that own the buffer and discard it after decoding. Escape-free strings
-// alias the input unchanged, exactly like the nocopy reader.
+// ReadStringDestructiveOrNull is ReadStringNoCopyOrNull except that a string with escapes
+// is decoded in place and aliases data too. This destroys the document: the escaped
+// string's bytes are overwritten, and any other alias into them is invalidated. It is for
+// callers that own the buffer and discard it after decoding (//lightning:destructive).
 func ReadStringDestructiveOrNull(data []byte, i int) (string, int, error) {
 	return readString[inPlace](data, i)
 }
 
-// copied, aliased and inPlace select what readString does with the string's bytes.
-// They are told apart by size, which the compiler folds, so each gets a body of its
-// own without a test.
+// copied, aliased and inPlace select what readString does with the string's bytes. They
+// differ in size, which the compiler folds, so each gets a body of its own with no test.
 type (
 	copied  [0]byte
 	aliased [1]byte
@@ -96,11 +76,8 @@ func readString[M copied | aliased | inPlace](data []byte, i int) (string, int, 
 	}
 	if data[e] == '\\' {
 		if unsafe.Sizeof(mode) == unsafe.Sizeof(inPlace{}) {
-			// Decode into data starting at the body offset i: buf aliases data[i:] with
-			// length 0 and cap to the document end, so decodeEscaped's appends write
-			// through into data. The write cursor trails the read cursor (unescaping only
-			// shrinks), so it never clobbers a byte not yet consumed, and cap is large
-			// enough that append never reallocates away from data.
+			// Unescaping only shrinks, so writes trail reads, and the capacity runs to
+			// the end of data, so append never reallocates.
 			return decodeEscaped(data[i:i:len(data)], data, i, e, true)
 		}
 		return decodeStringEscaped(data, i, e)
@@ -111,22 +88,19 @@ func readString[M copied | aliased | inPlace](data []byte, i int) (string, int, 
 	return unsafeStr(data[i:e]), e + 1, nil
 }
 
-// ReadInt64OrNull reads a JSON integer (or null, as 0) at data[i]. Fractional
-// and exponent parts are tolerated and truncated toward zero; a magnitude past
-// 64 bits wraps.
+// ReadInt64OrNull reads a JSON integer (or null, as 0) at data[i]. Fraction and exponent
+// parts are skipped, not applied; a magnitude past 64 bits wraps.
 func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 	return readInteger[int64](data, i)
 }
 
-// ReadUint64OrNull is ReadInt64OrNull for an unsigned integer: a '-' is
-// ErrBadNumber.
+// ReadUint64OrNull is ReadInt64OrNull for an unsigned integer: a '-' is ErrBadNumber.
 func ReadUint64OrNull(data []byte, i int) (uint64, int, error) {
 	return readInteger[uint64](data, i)
 }
 
-// readInteger is generic so that each signedness gets a body of its own, with the
-// sign test settled at compile time: as a parameter it costs the signed reader
-// 5-16%, and one reader wrapping the other costs a call.
+// readInteger is generic so that the sign test is settled at compile time: a parameter,
+// or one reader wrapping the other, is measurably slower.
 func readInteger[T int64 | uint64](data []byte, i int) (T, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return 0, i, ErrTruncated
@@ -143,31 +117,20 @@ func readInteger[T int64 | uint64](data []byte, i int) (T, int, error) {
 			return 0, i, ErrBadNumber
 		}
 	}
-	if data[i]-'0' > 9 { // unsigned: a byte below '0' wraps high, so one compare
+	if data[i]-'0' > 9 { // a byte below '0' wraps high
 		return 0, i, ErrBadNumber
 	}
 	var n T
-	// The digit run, per architecture (readerWordFold): a word at a time
-	// through digitRun where an issue-bound core wants the fewest
-	// instructions, and a byte at a time where the cursor's data chain is
-	// what the next member waits on — there the loop's exit branch is
-	// predicted, so the cursor costs nothing, and a four-digit SWAR step in
-	// front of it measured MORE instructions on every int-bearing case
-	// (its failing attempt on the 1-3 digit ints that dominate).
+	// readerWordFold picks per architecture: a word at a time where instructions are the
+	// limit, or a byte at a time where the next read waits on the cursor, which the
+	// loop's predicted exit branch keeps free.
 	if readerWordFold {
 		v, end := digitRun(data, i)
 		n, i = T(v), end
 	} else {
-		// Eight digits are the exception to the byte loop: a run that long
-		// (an id, a timestamp) is taken in one step — one word tested
-		// all-digits and folded by parse8Digits — and the cursor advances by
-		// a CONSTANT eight under a branch the predictor learns, so the fold
-		// stays off the cursor's chain, which is what the counted word fold
-		// could not do. The byte at i+7 is tested first, one compare that
-		// keeps the word test off the short numbers (after a short number in
-		// an object it is almost never a digit); the bound proves both it and
-		// the load. golang_source's ten-digit ids −5.8% cycles, citm's nine
-		// −3.0%, a 1-7-digit int ~0.2 ns more (instruments +1.6%).
+		// Take eight digits in one step: the cursor advances by a constant, so the fold
+		// stays off its dependency chain. Testing the byte at i+7 first keeps the word
+		// test off short numbers, and its bounds test covers the load.
 		if j := i + 7; uint(j) < uint(len(data)) && data[j]-'0' <= 9 {
 			if d := load64(data, i) ^ swarZero; ((d+swarSix)|d)&swarNib == 0 {
 				n = T(parse8Digits(d))
@@ -179,13 +142,7 @@ func readInteger[T int64 | uint64](data []byte, i int) (T, int, error) {
 			if d > 9 {
 				break
 			}
-			// n*5 then d + n<<1 is n*10 + d, both modulo 2^64 so the wrap a
-			// long run relies on is unchanged -- but it is the shape amd64
-			// folds into TWO LEAs, LEAQ (n)(n*4) and LEAQ (d)(n5*2), where
-			// n*10 + d lowers as (n*2)*5 and then a third LEA for the add.
-			// One instruction and one cycle of the loop-carried chain per
-			// digit, on the accumulation an annotated citm profile puts 240
-			// of this function's 340 ms on.
+			// n*10 + d, in the shape amd64 folds into two LEAs rather than three.
 			n *= 5
 			n = T(d) + n<<1
 			i++
@@ -200,33 +157,19 @@ func readInteger[T int64 | uint64](data []byte, i int) (T, int, error) {
 	return n, i, nil
 }
 
-// ReadNumberOrNull reads a JSON number (or null) at data[i] and returns its raw
-// literal as a string — the bytes a json.Number holds — copied out verbatim, with
-// no value produced; a JSON null yields the empty string.
+// ReadNumberOrNull reads a JSON number (or null, as "") at data[i] and returns a copy of
+// its literal, as a json.Number holds it.
 //
-// The literal is validated before it is captured. Without that check the token
-// bounds came from a scanner that only measures a run of number bytes, so a
-// malformed literal ("1.2.3", "-", "--1", "1e") was stored intact and failed much
-// later and far from the decode, at the first .Float64()/.Int64() — and, worse,
-// this package's own Valid rejected documents the decoder had accepted.
-//
-// The acceptance rule is agreement with ReadFloat64OrNull, not with
-// encoding/json, because Valid checks numbers by running them through that reader
-// (see pkg/json/valid.go): matching it is what makes "Valid accepts exactly what
-// these decoders accept" true for json.Number fields as well. Two consequences
-// are deliberate and pinned by TestReadNumberAcceptSetMatchesFloat64: "01" and
-// ".5" stay accepted though encoding/json rejects them (a pre-existing, separate
-// divergence — narrowing it here would only move the disagreement), and a literal
-// whose magnitude overflows float64 ("1e309") is rejected though its digits are
-// well-formed.
+// It accepts exactly what ReadFloat64OrNull does, so that Valid agrees with it. Unlike
+// encoding/json it therefore accepts "01" and ".5", and rejects "1e309", whose magnitude
+// overflows a float64.
 func ReadNumberOrNull(data []byte, i int) (string, int, error) {
 	s, end, err := ReadNumberNoCopyOrNull(data, i)
 	return strings.Clone(s), end, err
 }
 
-// ReadNumberNoCopyOrNull is ReadNumberOrNull but returns a string that aliases
-// data instead of copying it, so the caller must keep data unchanged while the
-// result is in use.
+// ReadNumberNoCopyOrNull is ReadNumberOrNull except that the result aliases data, so the
+// caller must keep data unchanged while it is in use.
 func ReadNumberNoCopyOrNull(data []byte, i int) (string, int, error) {
 	_, end, err := ReadFloat64OrNull(data, i)
 	if err != nil || data[i] == 'n' {
@@ -235,10 +178,7 @@ func ReadNumberNoCopyOrNull(data []byte, i int) (string, int, error) {
 	return unsafeStr(data[i:end]), end, nil
 }
 
-// ReadBoolOrNull reads a JSON boolean (or null) at data[i]. The literals are
-// matched with constant-string compares (a word load + compare each, see
-// ExpectNull) rather than byte at a time; a partial literal returns i, as
-// before.
+// ReadBoolOrNull reads a JSON boolean (or null, as false) at data[i].
 func ReadBoolOrNull(data []byte, i int) (bool, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return false, i, ErrTruncated
@@ -262,28 +202,16 @@ func ReadBoolOrNull(data []byte, i int) (bool, int, error) {
 	}
 }
 
-// ReadTimeOrNull reads an RFC 3339 JSON string (or null) at data[i] as a
-// time.Time. Its authority for the grammar is time.Parse(time.RFC3339, ...):
-// the fast path in date.go is only ever allowed to be more conservative, and
-// everything it declines is handed to time.Parse itself, which
-// TestReadTimeMatchesStdlibAcceptance locks over a generated date corpus. That
-// is also what encoding/json's time.Time reduces to today — its extra RFC 3339
-// strictness is compiled out pending go.dev/issue/54580 — so on an escape-free
-// timestamp the two accept the same set and produce the same instant.
+// ReadTimeOrNull reads an RFC 3339 JSON string (or null, as the zero time) at data[i]. It
+// accepts what time.Parse(time.RFC3339, ...) accepts: the fast path hands everything it
+// declines to time.Parse, whose error is returned as is.
 //
-// The parity stops at the JSON string layer, and only in the lenient direction:
-// this reads the string *value* (escapes decoded) and parses that, where
-// time.Time.UnmarshalJSON through Go 1.26 parsed the raw bytes between the
-// quotes without unescaping them (go.dev/issue/47353). So a timestamp written
-// with any \uXXXX escape — legal JSON denoting a legal instant, such as
-// "2021-01-01T00:00:00\u005A" — decodes here and was rejected by that stdlib;
-// Go 1.27's json/v2-backed encoding/json unescapes first and agrees.
-// TestReadTimeAcceptsEscapedTimestamps pins both halves on either toolchain.
-// ReadTimeLaxOrNull inherits the same leniency by construction.
+// Escapes are decoded before parsing, so a timestamp written with a \uXXXX escape is
+// accepted. encoding/json rejects it through Go 1.26 (go.dev/issue/47353) and accepts it
+// from 1.27.
 //
-// The intermediate string aliases data — safe because time.Parse retains it in
-// neither its result nor its error (the stdlib copies into ParseError; locked by
-// TestReadTimeErrorRetainsNoAlias) — so this allocates only the time.Time.
+// The intermediate string aliases data, which is safe because time.Parse retains it in
+// neither its result nor its error.
 func ReadTimeOrNull(data []byte, i int) (time.Time, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return time.Time{}, i, ErrTruncated
@@ -306,12 +234,10 @@ func ReadTimeOrNull(data []byte, i int) (time.Time, int, error) {
 	return t, end, nil
 }
 
-// ReadTimeLaxOrNull reads a time.Time at data[i], accepting more shapes than
-// ReadTimeOrNull: an RFC 3339 string with either a 'T' or a space separator and
-// optional fractional seconds, or a Unix timestamp (in seconds, milliseconds, or
-// microseconds) given as a JSON number or a numeric string. The result is
-// normalized to UTC. Anything it cannot interpret returns ErrBadTime, which the
-// "lax" decode path turns into a skipped value and an unset field.
+// ReadTimeLaxOrNull is ReadTimeOrNull accepting more shapes: an RFC 3339 string with a
+// 'T' or a space separator, or a Unix timestamp in seconds, milliseconds or microseconds
+// as a JSON number or a numeric string. The result is normalized to UTC. Anything else is
+// ErrBadTime, which the "lax" decode path turns into an unset field.
 func ReadTimeLaxOrNull(data []byte, i int) (time.Time, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return time.Time{}, i, ErrTruncated
@@ -328,7 +254,7 @@ func ReadTimeLaxOrNull(data []byte, i int) (time.Time, int, error) {
 		if t, ok := parseJSONTS(s); ok {
 			return t, end, nil
 		}
-		if t, ok := parseNumTS(s); ok { // numeric timestamp encoded as a string
+		if t, ok := parseNumTS(s); ok {
 			return t, end, nil
 		}
 		return time.Time{}, end, ErrBadTime

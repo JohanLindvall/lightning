@@ -8,30 +8,19 @@ import (
 	"time"
 )
 
-// This file holds the strictness invariants for the two decoders that used to
-// accept input the rest of the library rejects: the RFC 3339 fast path (which
-// let an impossible day-of-month roll over into a plausible wrong date) and the
-// json.Number readers (which captured any run of number bytes verbatim). Both
-// bugs shared a shape — a scanner that measures a token without validating it —
-// so both fixes are pinned here by differential tests against the authority each
-// decoder must agree with: time.Parse for dates, ReadFloat64OrNull for numbers.
+// Strictness of the RFC 3339 fast path and the json.Number readers, pinned against the
+// authority each must agree with: time.Parse and ReadFloat64OrNull.
 
-// --- C4: RFC 3339 day-of-month validation ----------------------------------
-
-// quoteJSON wraps s as a JSON string. Every timestamp used here is escape-free,
-// so plain concatenation is exact.
+// quoteJSON wraps s, which must need no escaping, as a JSON string.
 func quoteJSON(s string) []byte { return []byte(`"` + s + `"`) }
 
-// TestReadTimeRejectsImpossibleDates covers the C4 defect: the fast path
-// range-checked the day as 1..31 only, so daysFromCivil silently normalised an
-// impossible date into a real one — "2021-02-31T00:00:00Z" decoded as 2021-03-03
-// with a nil error, and Feb 29 of a non-leap year (the case a real producer is
-// most likely to emit) as March 1.
+// TestReadTimeRejectsImpossibleDates covers days past the end of their month, which
+// daysFromCivil would silently normalize into another date.
 func TestReadTimeRejectsImpossibleDates(t *testing.T) {
 	for _, s := range []string{
 		"2021-02-29T00:00:00Z", // not a leap year
 		"1900-02-29T00:00:00Z", // century, not a leap year
-		"2100-02-29T00:00:00Z", // century, not a leap year, outside the cached window's habits
+		"2100-02-29T00:00:00Z", // century, not a leap year, above 2000
 		"2021-02-30T00:00:00Z",
 		"2021-02-31T00:00:00Z",
 		"2021-04-31T00:00:00Z",
@@ -45,14 +34,13 @@ func TestReadTimeRejectsImpossibleDates(t *testing.T) {
 		"2021-02-31T12:34:56.789+02:00",
 	} {
 		t.Run(s, func(t *testing.T) {
-			// The fast path itself must decline, in both separator modes.
 			if _, ok := parseRFC3339(s, false); ok {
 				t.Errorf("parseRFC3339(%q, false) accepted an impossible date", s)
 			}
 			if _, ok := parseRFC3339(s, true); ok {
 				t.Errorf("parseRFC3339(%q, true) accepted an impossible date", s)
 			}
-			// And the readers must surface the stdlib's error rather than a value.
+			// The readers must surface the stdlib's error.
 			got, _, err := ReadTimeOrNull(quoteJSON(s), 0)
 			if err == nil {
 				t.Errorf("ReadTimeOrNull(%q) = %v, want an error", s, got)
@@ -60,7 +48,7 @@ func TestReadTimeRejectsImpossibleDates(t *testing.T) {
 			if _, _, err := ReadTimeLaxOrNull(quoteJSON(s), 0); err == nil {
 				t.Errorf("ReadTimeLaxOrNull(%q) accepted an impossible date", s)
 			}
-			// The premise: encoding/json's parser rejects these too.
+			// Premise: the stdlib rejects these too.
 			if _, perr := time.Parse(time.RFC3339, s); perr == nil {
 				t.Fatalf("premise broken: time.Parse accepts %q", s)
 			}
@@ -68,11 +56,8 @@ func TestReadTimeRejectsImpossibleDates(t *testing.T) {
 	}
 }
 
-// TestReadTimeAcceptsEdgeDates guards the other side of the C4 fix: the added
-// day-length check must not reject any real date. It covers 29 February in leap
-// years (including the 400-year century rule), month ends, and years on both
-// sides of the daysFromCivilCached [1970, 2261] window so the general
-// daysFromCivil fallback is exercised too.
+// TestReadTimeAcceptsEdgeDates covers leap days, month ends, and years on both sides of the
+// daysFromCivilCached window [1970, 2261].
 func TestReadTimeAcceptsEdgeDates(t *testing.T) {
 	for _, s := range []string{
 		"2020-02-29T00:00:00Z", // leap year
@@ -106,9 +91,8 @@ func TestReadTimeAcceptsEdgeDates(t *testing.T) {
 	}
 }
 
-// dateCorpus enumerates every month 0..13 crossed with the interesting days
-// (including the impossible 0 and 32) for years chosen to cover the leap rules
-// and both sides of the daysFromCivilCached window.
+// dateCorpus crosses months 0..13 with the interesting days, for years covering the leap
+// rules and both sides of the daysFromCivilCached window.
 func dateCorpus() []string {
 	years := []int{1600, 1900, 1969, 1970, 1999, 2000, 2019, 2020, 2021, 2100, 2261, 2262, 2400}
 	days := []int{0, 1, 27, 28, 29, 30, 31, 32}
@@ -123,12 +107,8 @@ func dateCorpus() []string {
 	return out
 }
 
-// TestReadTimeMatchesStdlibAcceptance is the C4 differential: over the whole
-// date corpus, ReadTimeOrNull must accept exactly the timestamps
-// time.Parse(time.RFC3339, ...) accepts, and produce the same instant. The fast
-// path is only ever allowed to be *more* conservative than the stdlib (anything
-// it declines falls through to time.Parse); this pins the other direction, which
-// is where C4 lived.
+// TestReadTimeMatchesStdlibAcceptance pins that ReadTimeOrNull accepts exactly what
+// time.Parse(time.RFC3339, ...) accepts and returns the same instant.
 func TestReadTimeMatchesStdlibAcceptance(t *testing.T) {
 	for _, s := range dateCorpus() {
 		want, perr := time.Parse(time.RFC3339, s)
@@ -142,12 +122,8 @@ func TestReadTimeMatchesStdlibAcceptance(t *testing.T) {
 	}
 }
 
-// --- C5: json.Number literal validation ------------------------------------
-
-// TestReadNumberRejectsMalformed covers the C5 defect: the json.Number readers
-// captured SkipNumber's raw token span verbatim, so a field could end up holding
-// a string that fails at every later .Float64()/.Int64() call, far from the
-// decode — and that this library's own json.Valid rejects.
+// TestReadNumberRejectsMalformed pins that a json.Number field never captures a token whose
+// Float64 would fail later.
 func TestReadNumberRejectsMalformed(t *testing.T) {
 	for _, in := range []string{
 		"1.2.3",
@@ -184,19 +160,14 @@ func TestReadNumberRejectsMalformed(t *testing.T) {
 	}
 }
 
-// TestReadNumberAcceptsOrdinary guards the other side: the validation must not
-// narrow the accepted set beyond ReadFloat64OrNull's. In particular "01" stays
-// accepted — the float reader accepts it and so does json.Valid, so rejecting it
-// here would create a fresh Valid-vs-decoder disagreement in the opposite
-// direction (encoding/json rejects it; that divergence is pre-existing and
-// deliberate, see AGENTS.md).
+// TestReadNumberAcceptsOrdinary pins that validation is no stricter than ReadFloat64OrNull.
+// "01" is accepted, as in json.Valid and unlike encoding/json.
 func TestReadNumberAcceptsOrdinary(t *testing.T) {
 	for _, in := range []string{
 		"0", "1", "-1", "01", "007", "-0",
 		"3.14159", "-6.022e23", "1e3", "2E+2", "5e-2",
-		// Leniencies the float reader already has, kept deliberately: a missing
-		// integer or fraction part, and an exponent that underflows to zero
-		// (strconv reports a range error only on overflow).
+		// Leniencies shared with the float reader: a missing integer or fraction part, and an
+		// exponent that underflows to zero.
 		".5", "-.5", "1.", "1e-400",
 		"12345678901234567890",                    // beyond uint64, kept verbatim
 		"123456789012345678901234567890.12345678", // far beyond float64 precision
@@ -223,9 +194,8 @@ func TestReadNumberAcceptsOrdinary(t *testing.T) {
 	}
 }
 
-// numberCorpus builds every combination of a sign, an integer part, a fraction
-// and an exponent — well-formed and malformed alike — plus a set of literals
-// followed by the delimiters a decoder would really see.
+// numberCorpus combines signs, integer parts, fractions and exponents, well-formed and not,
+// and adds literals followed by delimiters.
 func numberCorpus() []string {
 	signs := []string{"", "-", "+"}
 	ints := []string{"", "0", "1", "01", "10", "9007199254740993", "1234567890123456789012345"}
@@ -241,8 +211,6 @@ func numberCorpus() []string {
 			}
 		}
 	}
-	// Tokens as they appear inside a document, plus shapes that stress where the
-	// scanner decides a token ends.
 	out = append(out,
 		"", " ", "x", `"7.5"`, "null", "nul", "n",
 		"1]", "1}", "1,", "1 ", "12,34", "1-2", "1+2", "1.2}", "-0]",
@@ -251,13 +219,9 @@ func numberCorpus() []string {
 	return out
 }
 
-// TestReadNumberAcceptSetMatchesFloat64 is the invariant that keeps json.Valid
-// honest. Valid checks a number by running it through ReadFloat64OrNull, so a
-// json.Number field must capture a literal exactly when that reader would have
-// parsed one — same accept/reject decision, same error identity, same token end.
-// Without this the two disagree in whichever direction the readers happen to
-// drift, which is precisely the C5 defect (SkipNumber's span is a superset of
-// ReadFloat64OrNull's grammar).
+// TestReadNumberAcceptSetMatchesFloat64 pins that the json.Number readers and
+// ReadFloat64OrNull agree on acceptance, error and token end. json.Valid checks numbers with
+// the latter, so a difference would make Valid disagree with the decoder.
 func TestReadNumberAcceptSetMatchesFloat64(t *testing.T) {
 	for _, in := range numberCorpus() {
 		data := []byte(in)
@@ -280,9 +244,7 @@ func TestReadNumberAcceptSetMatchesFloat64(t *testing.T) {
 			if err != nil || in == "null" {
 				continue
 			}
-			// An accepted literal is the verbatim token and is usable as a
-			// json.Number: the whole point of rejecting the malformed ones is that
-			// .Float64() no longer fails long after the decode.
+			// An accepted literal is the verbatim token and usable as a json.Number.
 			if want := in[:end]; got != want {
 				t.Fatalf("%q (nocopy=%v): ReadNumber = %q, want %q", in, nocopy, got, want)
 			}

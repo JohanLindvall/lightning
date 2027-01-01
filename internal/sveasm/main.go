@@ -1,22 +1,17 @@
-// Command sveasm keeps the hand-encoded SVE instructions in the arm64 assembly
-// honest by deriving them, rather than trusting that they were pasted correctly.
+// Command sveasm checks the hand-encoded instructions in the arm64 assembly against the
+// mnemonics in their comments.
 //
-// The Go assembler has no SVE mnemonics (checked on Go 1.26), so pkg/unstable's
-// SVE2 scanners spell those instructions as WORD constants. A raw 32-bit
-// constant is unreviewable and a single wrong nibble is a silently different
-// instruction, so the mnemonic — not the hex — is the source of truth: every
-// such line carries the instruction it means in its comment,
+// The Go assembler has no SVE mnemonics, so pkg/unstable's SVE2 scanners spell those
+// instructions as WORD constants. The mnemonic in the comment is the source of truth:
 //
 //	WORD $0x45218402 // match p2.b, p1/z, z0.b, z1.b
 //	WORD $0x25211c41 // whilelo p1.b, x2, x1 // active lanes = min(VL, len-x2)
 //
-// and this command assembles those mnemonics with the GNU assembler and either
-// rewrites the constants from them (-w, the generate direction) or reports any
-// that disagree (the default, the CI gate). Anything after a second "//" is
-// prose and is preserved untouched.
+// The command assembles the mnemonics with the GNU assembler and reports the constants
+// that disagree, or rewrites them with -w. Anything after a second "//" is prose.
 //
-// Inside a #define the comment must be a block comment instead — a "//" would
-// swallow the line's continuation backslash — and that form is read too:
+// Inside a #define the mnemonic must be in a block comment, since a "//" would swallow
+// the line continuation:
 //
 //	WORD $0x4e289ed6 /* mul v22.16b, v22.16b, v8.16b */ \
 //
@@ -24,15 +19,12 @@
 //
 //	sveasm [-w] file.s...
 //
-// The assembler is picked in this order: $SVEAS, then aarch64-linux-gnu-as (the
-// cross-assembler, so the check also runs on an amd64 host), then plain "as" if
-// it accepts aarch64. Ubuntu ships the cross-assembler in binutils-aarch64-linux-gnu
-// and the native one in binutils.
+// The assembler is $SVEAS if set (with $SVEOBJDUMP, default objdump, as the
+// disassembler), then aarch64-linux-gnu-as, then "as" if it accepts aarch64. Ubuntu has
+// the cross-assembler in binutils-aarch64-linux-gnu and the native one in binutils.
 //
-// Note this validates the ENCODING against the mnemonic, not the mnemonic
-// against the algorithm. That a scanner computes the right answer is the job of
-// the differential tests (TestIndexVariantsFlip, TestIndexArm64Lengths), which
-// run the assembled code against a scalar oracle.
+// This validates the encodings, not the algorithms: differential tests such as
+// TestIndexVariantsFlip cover those.
 package main
 
 import (
@@ -46,22 +38,16 @@ import (
 	"strings"
 )
 
-// wordLine matches an emitted SVE instruction: the WORD constant and the comment
-// after it. The comment is split into mnemonic and prose by splitComment rather
-// than by this regexp, because a mnemonic contains single slashes of its own
-// (every predicate operand is written "p1/z") and only a DOUBLE slash starts the
-// prose.
+// wordLine matches a WORD constant and the line comment after it. splitComment divides
+// the comment, as mnemonics contain single slashes of their own ("p1/z").
 var wordLine = regexp.MustCompile(`^(\s*WORD\s+\$0x)([0-9a-fA-F]{8})(\s*//\s*)(.*)$`)
 
-// macroWordLine matches the same instruction written inside a macro, where the
-// mnemonic sits in a block comment followed by the line continuation: groups
-// are the prefix, the constant, the comment opener, the mnemonic, and the
-// rest of the line from the comment's close.
+// macroWordLine matches the block-comment form: prefix, constant, comment opener,
+// mnemonic, and the rest of the line from the comment's close.
 var macroWordLine = regexp.MustCompile(`^(\s*WORD\s+\$0x)([0-9a-fA-F]{8})(\s*/\*\s*)(.*?)(\s*\*/.*)$`)
 
-// parseWord splits a WORD line of either form into the text before the
-// constant, the constant, the text between it and the mnemonic, the mnemonic,
-// and everything after the mnemonic; ok is false for any other line.
+// parseWord splits a WORD line of either form around its constant and its mnemonic. ok is
+// false for any other line.
 func parseWord(line string) (prefix, hex, mid, mnemonic, suffix string, ok bool) {
 	if m := wordLine.FindStringSubmatch(line); m != nil {
 		mn, prose := splitComment(m[4])
@@ -76,9 +62,8 @@ func parseWord(line string) (prefix, hex, mid, mnemonic, suffix string, ok bool)
 	return "", "", "", "", "", false
 }
 
-// splitComment divides a WORD line's comment into the mnemonic and the trailing
-// prose, which begins at the first "//" — as opposed to the single slashes that
-// appear inside the mnemonic itself.
+// splitComment divides a WORD line's comment into the mnemonic and the prose starting at
+// "//".
 func splitComment(comment string) (mnemonic, prose string) {
 	if i := strings.Index(comment, "//"); i >= 0 {
 		return strings.TrimSpace(comment[:i]), comment[i:]
@@ -89,8 +74,7 @@ func splitComment(comment string) (mnemonic, prose string) {
 // objdumpLine matches one disassembled instruction: "   4:\t2538cb82 \tmov\tz2.b, #92".
 var objdumpLine = regexp.MustCompile(`^\s*[0-9a-f]+:\s+([0-9a-f]{8})\s+(.*)$`)
 
-// arch is the .arch directive the mnemonics are assembled under. SVE2 covers
-// MATCH; everything else the scanners use is base SVE.
+// arch is the .arch directive to assemble under. MATCH needs SVE2.
 const arch = "armv8.6-a+sve2"
 
 func main() {
@@ -122,8 +106,8 @@ func main() {
 	}
 }
 
-// process checks (or rewrites) one assembly file, returning how many WORD
-// constants disagreed with their mnemonic.
+// process checks or rewrites one file, returning how many constants disagree with their
+// mnemonic. With write set it returns 0.
 func process(path, as, objdump string, write bool) (int, error) {
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -131,7 +115,6 @@ func process(path, as, objdump string, write bool) (int, error) {
 	}
 	lines := strings.Split(string(src), "\n")
 
-	// Collect the mnemonics in file order.
 	type site struct {
 		line     int    // index into lines
 		hex      string // as written in the file
@@ -161,14 +144,12 @@ func process(path, as, objdump string, write bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// One mnemonic must produce exactly one instruction, or the positional
-	// mapping back to the WORD lines is meaningless.
+	// Encodings map back to the WORD lines by position.
 	if len(encs) != len(sites) {
 		return 0, fmt.Errorf("assembled %d instructions from %d mnemonics: a mnemonic expanded to more than one instruction", len(encs), len(sites))
 	}
 
-	// For a mismatch the useful half of the message is what the constant in the
-	// file actually encodes — decode the stale values, in one batch.
+	// Decode the stale constants, to report what they actually mean.
 	var stale []string
 	for i, s := range sites {
 		if s.hex != encs[i] {
@@ -212,7 +193,7 @@ func process(path, as, objdump string, write bool) (int, error) {
 		} else {
 			fmt.Printf("%s: %d encodings already up to date\n", path, len(sites))
 		}
-		return 0, nil // -w resolves the disagreements rather than reporting them
+		return 0, nil
 	}
 	if bad == 0 {
 		fmt.Printf("%s: %d encodings match their mnemonics\n", path, len(sites))
@@ -220,8 +201,7 @@ func process(path, as, objdump string, write bool) (int, error) {
 	return bad, nil
 }
 
-// assemble runs the mnemonics through the assembler and returns, per mnemonic,
-// its 8-hex-digit encoding.
+// assemble returns the 8-hex-digit encoding of each mnemonic.
 func assemble(as, objdump string, mnemonics []string) (encs []string, err error) {
 	dir, err := os.MkdirTemp("", "sveasm")
 	if err != nil {
@@ -261,9 +241,7 @@ func assemble(as, objdump string, mnemonics []string) (encs []string, err error)
 	return encs, nil
 }
 
-// disassemble decodes raw 32-bit words back into mnemonics, so a mismatch can be
-// reported as what the constant in the file actually means. Uses .inst, which
-// emits the word verbatim without the assembler trying to interpret it.
+// disassemble decodes raw 32-bit words back into mnemonics.
 func disassemble(as, objdump string, hexes []string) ([]string, error) {
 	dir, err := os.MkdirTemp("", "svedis")
 	if err != nil {
@@ -300,9 +278,8 @@ func disassemble(as, objdump string, hexes []string) ([]string, error) {
 	return texts, nil
 }
 
-// cleanAsErrors rewrites the assembler's "sve.s:7: Error: ..." line references
-// into the mnemonic that failed, since the temporary file is gone by the time
-// anyone reads the message.
+// cleanAsErrors replaces the line references in the assembler's errors with the mnemonic
+// that failed, since the temporary file is deleted.
 func cleanAsErrors(msg, srcPath string, mnemonics []string) string {
 	re := regexp.MustCompile(regexp.QuoteMeta(srcPath) + `:(\d+):`)
 	return re.ReplaceAllStringFunc(msg, func(s string) string {
@@ -318,9 +295,8 @@ func cleanAsErrors(msg, srcPath string, mnemonics []string) string {
 	})
 }
 
-// findTools locates an assembler and disassembler that understand aarch64. The
-// cross-tools are preferred so the check runs on an amd64 host too; a native
-// arm64 host has them under the plain names.
+// findTools locates an assembler and disassembler for aarch64, preferring the
+// cross-tools.
 func findTools() (as, objdump string, err error) {
 	if v := os.Getenv("SVEAS"); v != "" {
 		return v, envOr("SVEOBJDUMP", "objdump"), nil
@@ -343,8 +319,7 @@ func findTools() (as, objdump string, err error) {
 		"or binutils (on an arm64 host), or set $SVEAS to one")
 }
 
-// acceptsAArch64 reports whether this assembler can assemble an SVE2
-// instruction — the cheapest possible probe of "is this the right target".
+// acceptsAArch64 reports whether this assembler can assemble an SVE2 instruction.
 func acceptsAArch64(as string) bool {
 	dir, err := os.MkdirTemp("", "sveprobe")
 	if err != nil {

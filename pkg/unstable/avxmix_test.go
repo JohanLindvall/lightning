@@ -8,27 +8,20 @@ import (
 	"testing"
 )
 
-// avxMixViolations scans amd64 assembly source for the SSE/AVX transition
-// penalty: a legacy-SSE instruction — any non-VEX vector instruction on an X
-// register — executed while the upper halves of the vector registers are
-// dirty, i.e. after an instruction that writes a Y or Z register and before
-// the next VZEROUPPER. On Intel cores that costs a microcode assist
-// (assists.sse_avx_mix) per transition; AMD does not penalise it, so a body
-// measured only on Zen 4 passes every benchmark there with the bug in place.
-// countKernel shipped that way — MOVQ R11, X1 after a ymm load, once per
-// presized array — and cost update_center +31% and synthea_fhir +24% on
-// Meteor Lake. A RET or a tail JMP while dirty is the same bug one call
-// later, and is reported too.
+// avxMixViolations scans amd64 assembly for the SSE/AVX transition penalty: a non-VEX
+// instruction on an X register after a write to a Y or Z register and before the next
+// VZEROUPPER, or a RET or tail JMP in that state. Intel cores pay for each transition and AMD
+// ones do not, so benchmarks on AMD never show it.
 //
-// It follows program order, not control flow: a function's first vector code
-// may be SSE (the string scanners' first block, before they switch to AVX2)
-// and SSE after a VZEROUPPER is clean, which program order captures for every
-// body in the tree; a backward jump from YMM code into earlier SSE code would
-// escape it, and none exists. Macros are expanded in place, so an instruction
-// inside CLASSIFY or CONVERT counts where the macro is used.
+// It follows program order with macros expanded in place, so it would miss a backward jump
+// from YMM code into SSE code.
 func avxMixViolations(src string) []string {
 	lines := strings.Split(src, "\n")
-	macros := map[string][]string{}
+	type macro struct {
+		params []string
+		lines  []string
+	}
+	macros := map[string]macro{}
 	var body []string
 	for k := 0; k < len(lines); k++ {
 		l := lines[k]
@@ -47,18 +40,32 @@ func avxMixViolations(src string) []string {
 			k++
 		}
 		def[0] = strings.TrimSpace(strings.TrimPrefix(def[0], m[0]))
+		var params []string
 		if i := strings.Index(def[0], ")"); strings.HasPrefix(def[0], "(") && i >= 0 {
+			params = asmMacroArgs(def[0][1:i])
 			def[0] = def[0][i+1:]
 		}
-		macros[m[1]] = def
+		macros[m[1]] = macro{params, def}
 	}
 	var expand func(string, int) []string
 	expand = func(l string, depth int) []string {
 		code := strings.TrimSpace(stripAsmComment(l))
 		name := regexp.MustCompile(`^(\w+)\b`).FindString(code)
 		if def, ok := macros[name]; ok && depth < 8 {
+			args := map[string]string{}
+			if call := strings.TrimSpace(code[len(name):]); len(def.params) > 0 && strings.HasPrefix(call, "(") {
+				for k, a := range asmMacroArgs(call[1:strings.LastIndex(call, ")")]) {
+					args[def.params[k]] = a
+				}
+			}
 			var out []string
-			for _, d := range def {
+			for _, d := range def.lines {
+				d = regexp.MustCompile(`\w+`).ReplaceAllStringFunc(d, func(w string) string {
+					if a, ok := args[w]; ok {
+						return a
+					}
+					return w
+				})
 				for _, s := range strings.Split(d, ";") {
 					out = append(out, expand(s, depth+1)...)
 				}
@@ -67,9 +74,8 @@ func avxMixViolations(src string) []string {
 		}
 		return []string{code}
 	}
-	// Only registers 0-15 carry the state: legacy SSE cannot address 16-31,
-	// so a body confined to them (the VBMI structural scan) needs no
-	// VZEROUPPER, the trick glibc's -evex string functions use.
+	// Only registers 0-15 carry the state, as legacy SSE cannot address 16-31; a body confined
+	// to those needs no VZEROUPPER.
 	yz := regexp.MustCompile(`\b[YZ]([0-9]|1[0-5])\b`)
 	xreg := regexp.MustCompile(`\bX\d+\b`)
 	var bad []string
@@ -91,9 +97,8 @@ func avxMixViolations(src string) []string {
 			case strings.HasPrefix(mn, "V") && yz.MatchString(args):
 				dirty = true
 			case dirty && (mn == "RET" || mn == "JMP" && strings.Contains(args, "(SB)")):
-				// Leaving dirty hands the penalty to the caller, whose first
-				// SSE instruction is often the ABI wrapper's XORPS X15, X15
-				// (or to the tail-called body, which assumes a clean state).
+				// The caller pays: its first SSE instruction is often the ABI wrapper's
+				// XORPS X15, X15.
 				bad = append(bad, fn+": "+code+" with the upper state dirty")
 			case dirty && !strings.HasPrefix(mn, "V") && !strings.HasPrefix(mn, "K") && xreg.MatchString(args):
 				bad = append(bad, fn+": "+code)
@@ -103,7 +108,24 @@ func avxMixViolations(src string) []string {
 	return bad
 }
 
-// stripAsmComment drops a // or /* */ comment from an assembly line.
+// asmMacroArgs splits a macro's argument list at its top-level commas.
+func asmMacroArgs(s string) []string {
+	var args []string
+	depth, start := 0, 0
+	for i, c := range s {
+		switch {
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == ',' && depth == 0:
+			args = append(args, strings.TrimSpace(s[start:i]))
+			start = i + 1
+		}
+	}
+	return append(args, strings.TrimSpace(s[start:]))
+}
+
 func stripAsmComment(l string) string {
 	if i := strings.Index(l, "//"); i >= 0 {
 		l = l[:i]
@@ -114,9 +136,7 @@ func stripAsmComment(l string) string {
 	return l
 }
 
-// TestNoSSEAfterAVX holds every amd64 assembly file to avxMixViolations. It
-// reads the source, so it runs on every host: the only CPUs that feel the bug
-// are Intel's, and they are not what every CI runner or development box is.
+// TestNoSSEAfterAVX reads the source, so it runs on every host.
 func TestNoSSEAfterAVX(t *testing.T) {
 	files, err := filepath.Glob("*_amd64.s")
 	if err != nil || len(files) == 0 {
@@ -133,8 +153,7 @@ func TestNoSSEAfterAVX(t *testing.T) {
 	}
 }
 
-// TestAVXMixCheckFindsTheBug is the check's premise: the countKernel prologue
-// that shipped with the bug, and the shapes the rule must accept.
+// TestAVXMixCheckFindsTheBug checks the scanner on shapes it must reject and accept.
 func TestAVXMixCheckFindsTheBug(t *testing.T) {
 	for _, c := range []struct {
 		src  string
@@ -144,6 +163,8 @@ func TestAVXMixCheckFindsTheBug(t *testing.T) {
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tMOVQ    R11, X1\n\tVMOVDQU cbcClose<>(SB), Y0\n\tVZEROUPPER\n\tRET\n", 0},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tVZEROUPPER\n\tMOVOU (SI), X2\n\tRET\n", 0},
 		{"#define M \\\n\tVPCMPEQB Y1, Y2, Y3 \\\n\tVPMOVMSKB Y3, AX\n\nTEXT ·f(SB), NOSPLIT, $0\n\tM\n\tPCMPEQB X1, X2\n\tVZEROUPPER\n\tRET\n", 1},
+		// A macro passed to a macro, and a register that is clean only by its argument.
+		{"#define M(a, r) \\\n\tPCMPEQB a, r\n\n#define N(F) \\\n\tF((SI)(DI*1), X2)\n\nTEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tN(M)\n\tVZEROUPPER\n\tRET\n", 1},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tVMOVQ R11, X1\n\tVZEROUPPER\n\tRET\n", 0},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tRET\n", 1},
 		{"TEXT ·f(SB), NOSPLIT, $0\n\tVMOVDQU (SI), Y0\n\tJMP ·g(SB)\n", 1},

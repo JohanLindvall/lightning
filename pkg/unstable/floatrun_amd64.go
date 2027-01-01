@@ -8,36 +8,28 @@ import (
 	"golang.org/x/sys/cpu"
 )
 
-// useFloatRun gates parseFloatRunAVX2, the SIMD kernel for arrays of decimal
-// numbers: AVX2 for its classification and BMI2 for SHRX/SHLX.
+// useFloatRun gates parseFloatRunAVX2, which needs AVX2 and BMI2 (SHRX, SHLX).
 var useFloatRun = cpu.X86.HasAVX2 && cpu.X86.HasBMI2
 
-// useFloatRunLong says the kernel converts numbers of up to 19 digits (with
-// Eisel-Lemire) — the shape of a coordinate — which is what the points walk
-// and the fixed-array reader need; the shared readers read it under that name
-// on every architecture. Both amd64 bodies do, so it is useFloatRun.
+// useFloatRunLong reports that the kernel converts numbers of up to 19 digits, which the
+// points walk and the fixed-array reader need. Both amd64 bodies do.
 var useFloatRunLong = useFloatRun
 
-// useFloatRunVBMI selects the AVX-512 VBMI body (parseFloatRunVBMI and the
-// VBMI points walk), for CPUs that have it: VPERMI2B gathers a long number's
-// digits out of one 32-byte load, and BW/VL supply the byte compares into mask
-// registers and the ymm broadcast from a general register. parseFloatRunAVX2
-// reads the flag in its first instructions and tail-jumps, so parseFloatRun
-// stays a single call.
+// useFloatRunVBMI selects the AVX-512 VBMI bodies. parseFloatRunAVX2 reads it and
+// tail-jumps, so that parseFloatRun stays a single call.
 var useFloatRunVBMI = useFloatRun && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW &&
 	cpu.X86.HasAVX512VL && cpu.X86.HasAVX512VBMI
 
-// parseFloatRunAVX2 parses a run of comma-separated decimal numbers of at
-// most 19 digits and no exponent from data[i:] into out, and returns how many
-// it wrote, where the scalar loop should resume, and whether the run ended at
-// the array's ']' (p is then that byte's index). See floatrun_amd64.s.
+// parseFloatRunAVX2 parses comma-separated decimal numbers of at most 19 digits and no
+// exponent from data[i:] into out. It returns how many it wrote, where the scalar loop
+// resumes, and whether the run ended at the array's ']', in which case p is that byte's
+// index. See floatrun_amd64.s.
 //
 //go:noescape
 func parseFloatRunAVX2(data []byte, i int, out []float64) (n, p, closed int)
 
-// parseFloatRunVBMI is the AVX-512 VBMI body, reached only from
-// parseFloatRunAVX2's tail jump; the declaration is what asmdecl checks the
-// frame against.
+// parseFloatRunVBMI is reached only by parseFloatRunAVX2's tail jump; asmdecl checks the
+// frame against this declaration.
 //
 //nolint:unused // called from assembly
 //go:noescape
@@ -47,37 +39,29 @@ func parseFloatRun(data []byte, i int, out []float64) (n, p, closed int) {
 	return parseFloatRunAVX2(data, i, out)
 }
 
-// parseFloatRunV is parseFloatRun, for a caller that has already checked
-// useFloatRunLong (the fixed-array reader): arm64 spells it the same way.
+// parseFloatRunV is parseFloatRun for a caller that has already checked useFloatRunLong.
 func parseFloatRunV(data []byte, i int, out []float64) (n, p, closed int) {
 	return parseFloatRunAVX2(data, i, out)
 }
 
-// floatRunTab is the kernel's tables, reached through one base register:
+// floatRunTab holds the kernels' tables, by byte offset. L1 and L2 are a number's integer
+// and fraction digit counts.
 //
-//   - at 16*(16*L1+L2), the PSHUFB control for a number of L1 integer and L2
-//     fraction digits (L1+L2 <= 15): it right-aligns the digits of the
-//     sixteen bytes loaded at the first digit, skipping the '.', with zeros in
-//     front (0x80 zeroes a lane);
-//   - from 4096, the divisors: 10^k at qword k and -10^k at qword 32+k, exact
-//     for every k either body uses;
-//   - from 4608, at 32*(32*L1+L2), the VBMI body's VPERMI2B template for a
-//     number of up to 19 digits: for each of the 24 output lanes the offset,
-//     from the number's first digit, of the digit that lands there
-//     (right-aligned, the '.' skipped), or 32 for a leading zero, which
-//     selects the '0' register;
-//   - from 25088, at qword L2, the high word of the 128-bit significand of
-//     10^-L2, from 25248, at qword L2, eiselLemire64's biased binary exponent
-//     estimate for it less 2 (the long conversions fold eiselLemire64's
-//     "-= 1 ^ msb" and the "- 1" their assembly wants into it), and from
-//     25408, at qword L2, the low word, for the refinement LONGTAIL2 makes
-//     where eiselLemire64 does;
-//   - at 24928+32*(4*L1+L1+L2), for 16 <= L1+L2 <= 19, the AVX2 body's
-//     VPSHUFB control for a long number (LONGGATHER2): its low half picks the
-//     first digits out of the sixteen bytes at the first digit, its high half
-//     the last eight out of the sixteen ending at the number's end, so the
-//     digits land right-aligned in lanes 0-23 with zeros in front (the index
-//     4*L1+L1+L2 is at least 20, so the region starts at 25568).
+//   - 16*(16*L1+L2), L1+L2 <= 15: the PSHUFB control that right-aligns the digits
+//     of the 16 bytes at the first digit, dropping the '.', with zeros in front
+//     (0x80 zeroes a lane).
+//   - 4096: the divisors, 10^k at qword k and -10^k at qword 32+k, exact for every
+//     k used.
+//   - 4608+32*(32*L1+L2), L1+L2 <= 19: the VPERMI2B template. Each of the 24 output
+//     lanes holds its digit's offset from the first digit, or 32 for a leading
+//     zero, which selects the '0' register.
+//   - 24928+32*(4*L1+L1+L2), 16 <= L1+L2 <= 19: LONGGATHER's VPSHUFB control. The
+//     low half indexes the 16 bytes at the first digit, the high half the 16 ending
+//     at the number's end. 4*L1+L1+L2 is at least 20, so this starts at 25568.
+//   - 25088+8*L2: the high word of the 128-bit significand of 10^-L2.
+//   - 25248+8*L2: eiselLemire64's biased binary exponent estimate for 10^-L2, less
+//     2, which folds in its "-= 1 ^ msb" and the assembly's "- 1".
+//   - 25408+8*L2: the low word of the significand, for LONGTAIL's refinement.
 var floatRunTab [28000]byte
 
 func init() {
@@ -165,57 +149,39 @@ func init() {
 	}
 }
 
-// useValidRun gates validNumberRun, the decimal-array walk as a check, which
-// SkipValueStrict hands an array of numbers: AVX2 for the classification and
-// BMI2 for SHRX (BMI1's TZCNT/BLSR come with it).
+// useValidRun gates validNumberRun, which needs AVX2 and BMI2 (BZHI); BMI1's ANDN and TZCNT come
+// with them.
 var useValidRun = cpu.X86.HasAVX2 && cpu.X86.HasBMI2
 
-// useValidPoints gates validPointsRun, the coordinate-ring walk
-// SkipValueStrict hands an array of arrays of numbers (the shared name); it
-// has an AVX2 body, so it is useValidRun.
+// useValidPoints gates validPointsRun.
 var useValidPoints = useValidRun
 
-// useValid512 selects the walks' AVX-512 bodies, which classify each window
-// with compares into mask registers (BW for the byte compares):
-// validNumberRun reads it in its first instructions and tail-jumps, and
-// validPointsRun here.
+// useValid512 selects validNumberRun's AVX-512 body.
 var useValid512 = useValidRun && cpu.X86.HasAVX512F && cpu.X86.HasAVX512BW
 
-// validNumberRun passes over the run of plain decimal numbers from data[i:] —
-// an array's elements — converting nothing, and returns where the scalar walk
-// resumes, or closed = 1 with p at the array's ']'. See floatrun_amd64.s.
-//
-//go:noescape
-func validNumberRun(data []byte, i int) (p, closed int)
-
-// validPointsRun passes over a run of points — an array's elements that are
-// themselves flat arrays of plain decimals, a coordinate ring — from the
-// point at data[i], converting nothing, and returns where the scalar walk
-// resumes, or closed = 1 with p at the ring's ']'. It is called once a ring,
-// so the body is chosen here rather than in the assembly.
-func validPointsRun(data []byte, i int) (p, closed int) {
+// validNumberRun passes over the plain decimal numbers of an array, and the flat arrays of
+// them, from the element at data[i]. It returns where the scalar walk resumes, or closed = 1
+// with p at the array's ']'. The caller checks that depth is below MaxDepth.
+func validNumberRun(data []byte, i int) (p, closed int) {
 	if useValid512 {
-		return validPointsRun512(data, i)
+		return validRun512(data, i)
 	}
-	return validPointsRunAVX2(data, i)
+	return validRunAVX2(data, i)
 }
 
-//go:noescape
-func validPointsRun512(data []byte, i int) (p, closed int)
+// validPointsRun is validNumberRun: one body takes both kinds of array.
+func validPointsRun(data []byte, i int) (p, closed int) { return validNumberRun(data, i) }
 
-//go:noescape
-func validPointsRunAVX2(data []byte, i int) (p, closed int)
-
-// validNumberRun512 is reached only by validNumberRun's tail jump; the
-// declaration is what asmdecl checks the frame against.
+// validRunAVX2 and validRun512 are its bodies. See floatrun_amd64.s.
 //
-//nolint:unused // called from assembly
 //go:noescape
-func validNumberRun512(data []byte, i int) (p, closed int)
+func validRunAVX2(data []byte, i int) (p, closed int)
 
-// parseFloatPointsVBMI and parseFloatPointsAVX2 convert a run of points — an
-// array of fixed-size numeric arrays, n numbers each — for
-// DecodeFloat64Points. See the assembly.
+//go:noescape
+func validRun512(data []byte, i int) (p, closed int)
+
+// parseFloatPointsVBMI and parseFloatPointsAVX2 convert a run of points of n numbers each
+// for DecodeFloat64Points. See floatrun_amd64.s.
 //
 //go:noescape
 func parseFloatPointsVBMI(data []byte, i int, out []float64, n int) (np, p, closed int)
@@ -223,8 +189,7 @@ func parseFloatPointsVBMI(data []byte, i int, out []float64, n int) (np, p, clos
 //go:noescape
 func parseFloatPointsAVX2(data []byte, i int, out []float64, n int) (np, p, closed int)
 
-// parseFloatPoints is called once a ring (and again after each point it hands
-// back), so the body is chosen here rather than in the assembly.
+// parseFloatPoints is called about once a ring, so the body can be chosen in Go.
 func parseFloatPoints(data []byte, i int, out []float64, n int) (np, p, closed int) {
 	if useFloatRunVBMI {
 		return parseFloatPointsVBMI(data, i, out, n)

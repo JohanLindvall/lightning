@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// Keep short and long arrays together: saving growth on a long array must not
-// add allocations to the much more common small arrays nested in records.
+// Short and long arrays together: saving growth on a long array must not add allocations to
+// small ones.
 func perfArray(n int, value string) []byte {
 	doc := []byte{'['}
 	for i := 0; i < n; i++ {

@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-// scannerCorpus is one value per entry, each followed by the trailing bytes a
-// walker would see after it, so the scan has to stop in the right place rather
-// than at the end of the input.
+// scannerCorpus is one value per entry, each followed by bytes a walker would see after it.
 func scannerCorpus() []string {
 	vals := []string{
 		`0`, `-1`, `1788087600123`, `1.5e-7`, `-65.613617000000029`,
@@ -20,7 +18,6 @@ func scannerCorpus() []string {
 		`["a","b","c"]`, `[{"x":1},{"x":2}]`,
 		`{"s":"a\"b","n":-0.5e+3,"t":true,"f":false,"z":null,"a":[],"o":{}}`,
 	}
-	// A long string and a deep-ish container, both past any one chunk size.
 	vals = append(vals, `"`+strings.Repeat("x", 5000)+`"`)
 	vals = append(vals, `[`+strings.Repeat(`{"a":"bcd"},`, 400)+`{"a":"bcd"}]`)
 	vals = append(vals, `"`+strings.Repeat(`\"`, 300)+`"`)
@@ -33,13 +30,12 @@ func scannerCorpus() []string {
 	return out
 }
 
-// feedInChunks runs a whole document through the scanner in fixed-size pieces,
-// which is what a caller reading from a network does.
+// feedInChunks runs a whole document through the scanner in fixed-size pieces.
 func feedInChunks(t *testing.T, doc string, size int) (int, bool, error) {
 	return feedInChunksMode(t, doc, size, false)
 }
 
-// feedInChunksFast is the same through the block-scan balance.
+// feedInChunksFast is the same with the block-scan balance (ResetFast).
 func feedInChunksFast(t *testing.T, doc string, size int) (int, bool, error) {
 	return feedInChunksMode(t, doc, size, true)
 }
@@ -76,8 +72,8 @@ func feedInChunksMode(t *testing.T, doc string, size int, fast bool) (int, bool,
 	}
 }
 
-// TestValueScannerMatchesSkipValue is the contract: on a well-formed value the
-// resumable scan ends exactly where SkipValue does, at every chunk size.
+// TestValueScannerMatchesSkipValue is the contract: on a well-formed value the scan ends
+// where SkipValue does, at every chunk size.
 func TestValueScannerMatchesSkipValue(t *testing.T) {
 	for _, doc := range scannerCorpus() {
 		want, err := SkipValue([]byte(doc), 0)
@@ -97,17 +93,9 @@ func TestValueScannerMatchesSkipValue(t *testing.T) {
 	}
 }
 
-// TestValueScannerFastMatchesSkipValue is ResetFast's contract: on a
-// WELL-FORMED value the block-scan balance ends exactly where SkipValue does,
-// at every chunk size, so a caller stepping past values gets the in-memory
-// walkers' answer. (What the mode changes is malformed input, which ResetFast
-// enumerates by pointing at skipfast.go.)
-//
-// The sizes either side of 64 are the point: the block scan is handed the
-// depth and nothing else, so a chunk boundary that falls inside a string — or
-// just after a backslash — is state it cannot carry, and the first version of
-// this got a 900-byte padding string wrong at exactly those splits while
-// passing at 1, 7 and "the whole value at once".
+// TestValueScannerFastMatchesSkipValue is ResetFast's contract: on a well-formed value it
+// also ends where SkipValue does. Chunk sizes near 64 matter: the block scan carries only the
+// depth, not that a chunk ended inside a string or after a backslash.
 func TestValueScannerFastMatchesSkipValue(t *testing.T) {
 	if !useSkipBlocks {
 		t.Skip("no block scan on this machine; ResetFast is the scalar balance")
@@ -130,9 +118,8 @@ func TestValueScannerFastMatchesSkipValue(t *testing.T) {
 	}
 }
 
-// TestValueScannerFastStraddlesStrings walks a chunk boundary across every
-// byte of a value whose strings hold quotes, backslashes and brackets, which
-// is every position the carried state can be wrong in.
+// TestValueScannerFastStraddlesStrings walks a chunk boundary across every byte of values
+// whose strings hold quotes, backslashes and brackets.
 func TestValueScannerFastStraddlesStrings(t *testing.T) {
 	if !useSkipBlocks {
 		t.Skip("no block scan on this machine")
@@ -154,14 +141,10 @@ func TestValueScannerFastStraddlesStrings(t *testing.T) {
 	}
 }
 
-// TestValueScannerChunkingIsInvisible holds every split of every input —
-// malformed ones included — to the answer the scanner gives when it is handed
-// the whole input at once. Where the two could differ is exactly the state
-// that has to survive a refill: an escape or a \uXXXX cut in half, a token cut
-// in half, a container's depth.
+// TestValueScannerChunkingIsInvisible holds every split of every input, malformed included,
+// to the answer for the whole input at once.
 func TestValueScannerChunkingIsInvisible(t *testing.T) {
 	docs := append(scannerCorpus(),
-		// Malformed, in each of the ways the scan can fail.
 		`"unterminated`, `"trailing escape\`, `{"a":1`, `[1,2`, `tru`, `truex`, `nul`, `fals`,
 		`x`, ``, `,`, `:`, `}`, `]`, `{]`, `[}`, `{"a":[}`, `[{]`, `"\`, `"\u00`,
 		`{"a":"b"`, `[[[`, `-`, `.`, `e`, `+`, `1.2.3`, `--`, `[1,]`, `{,}`,
@@ -178,8 +161,6 @@ func TestValueScannerChunkingIsInvisible(t *testing.T) {
 	}
 }
 
-// TestValueScannerErrors pins the sentinel for each way a value can be
-// rejected, since a caller distinguishes them.
 func TestValueScannerErrors(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -203,9 +184,7 @@ func TestValueScannerErrors(t *testing.T) {
 			t.Errorf("scan(%q) = done=%v err=%v, want %v", c.in, done, err, c.want)
 		}
 	}
-	// The depth bound is the recursive skips' exactly: MaxDepth containers
-	// scan, and the one past that is ErrMaxDepth. Both sides are checked
-	// against the scalar skip so the boundary cannot drift by one.
+	// MaxDepth containers scan and one more is ErrMaxDepth, exactly as in the scalar skip.
 	for _, d := range []int{MaxDepth - 1, MaxDepth, MaxDepth + 1, MaxDepth + 2} {
 		doc := strings.Repeat("[", d) + strings.Repeat("]", d)
 		wantEnd, wantErr := scalarSkipValue([]byte(doc), 0)
@@ -265,12 +244,8 @@ func BenchmarkValueScanner(b *testing.B) {
 	}
 }
 
-// scalarSkipValue is SkipValue with the scalar container skips forced, which
-// is the semantics the resumable scanner mirrors. SkipValue itself may take
-// the SIMD in-string-mask path, whose answers on MALFORMED input differ from
-// the scalar path's in the three ways skipfast.go enumerates; this oracle is
-// what lets the scanner be held to a definite answer on such input rather than
-// to whichever path the host CPU selects.
+// scalarSkipValue is SkipValue with the scalar container skips forced. On malformed input the
+// SIMD path answers differently (see skipfast.go), so SkipValue is no oracle there.
 func scalarSkipValue(data []byte, i int) (int, error) {
 	if uint(i) >= uint(len(data)) {
 		return i, ErrTruncated
@@ -298,12 +273,8 @@ func scalarSkipValue(data []byte, i int) (int, error) {
 	return SkipNumber(data, i)
 }
 
-// TestValueScannerMatchesScalarSkip is the malformed-input half of the
-// contract: the balance is TYPED, so a closer of the kind the innermost
-// container did not open is stepped over rather than counted, exactly as
-// skipContainer does it through its recursion. Nothing in a
-// well-formed document exercises that, which is why these inputs are all
-// broken on purpose.
+// TestValueScannerMatchesScalarSkip covers malformed input: like skipContainer, the scanner
+// steps over a closer that does not match the innermost container.
 func TestValueScannerMatchesScalarSkip(t *testing.T) {
 	docs := []string{
 		`[}`, `{]`, `[}]`, `{]}`, `{"a":[}]}`, `[{]}]`, `[[}]]`, `{{]}}`,

@@ -2,8 +2,8 @@ package main
 
 import "fmt"
 
-// Reusable forms of Overcast's post-generation edits: field readers, [] versus
-// null, and go vet's rejection of self-assignments in map[string]any decoders.
+// genOverrideCases covers custom field readers, the emptyslice directive, and go vet on
+// map[string]any decoders.
 var genOverrideCases = append([]genCase{
 	{
 		name: "custom_reader_fields",
@@ -267,9 +267,8 @@ func main() {
 		vet:  true,
 	},
 	{
-		// []any and map[string]any go to the runtime's readers, except where
-		// those would change an outcome: nocopy keys alias the input, and an
-		// arena decoder threads its arena. emptyslice still applies.
+		// []any and map[string]any use the runtime's readers, except where nocopy keys
+		// must alias the input or an arena has to be threaded.
 		name: "dynamic_fields_by_directive",
 		schema: `package main
 type Plain struct {

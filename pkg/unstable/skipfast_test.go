@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// refSkip is the known-correct existing skip, used as the differential oracle.
+// refSkip is the scalar differential oracle.
 func refSkip(data []byte, i int) (int, error) {
 	switch data[i] {
 	case '{':
@@ -20,9 +20,7 @@ func refSkip(data []byte, i int) (int, error) {
 
 func randString(r *rand.Rand) string {
 	n := r.Intn(40)
-	// Deliberately tricky alphabet: quotes, backslashes, brackets/braces, colon,
-	// comma, whitespace, control chars and multibyte runes — so the marshaled JSON
-	// carries \" \\ \uXXXX escapes and raw structural bytes inside string bodies.
+	// Structural bytes and characters that marshal to \", \\ and \uXXXX escapes.
 	alpha := []rune("ab\"\\{}[]:, \n\t\x01\x1f日x")
 	b := make([]rune, n)
 	for i := range b {
@@ -58,16 +56,10 @@ func randValue(r *rand.Rand, depth int) any {
 	return s
 }
 
-// TestSkipContainerFastMatches differentially tests skipContainerFast against
-// the scalar oracle. Every direct call to it is gated on fastSkipAvail, the same
-// gate TestSkipBlocksVariants applies (via useSkipBlocks) before flipping the
-// dispatch flags: on an amd64 without AVX2 the Go block loop reaches maskBlock,
-// which is AVX2-only assembly, so an ungated call SIGILLs instead of failing —
-// and skipContainerFast is not the production path there anyway (SkipValue only
-// dispatches to it when fastSkipAvail). The SkipValue and truncation checks
-// below stay ungated: they exercise whichever path this machine really uses.
+// TestSkipContainerFastMatches tests skipContainerFast against the scalar oracle. Direct
+// calls are gated on fastSkipAvail, as without it they reach skipContainer. The SkipValue and
+// truncation checks are not, and exercise whichever path this machine uses.
 func TestSkipContainerFastMatches(t *testing.T) {
-	// Hand-picked tricky cases (brackets/quotes/escapes inside strings).
 	cases := []string{
 		`{}`, `[]`, `{"a":"b"}`, `[1,2,3]`,
 		`{"a":"}"}`, `{"a":"]"}`, `{"a":"{[}]"}`,
@@ -76,10 +68,8 @@ func TestSkipContainerFastMatches(t *testing.T) {
 		`["\"","}","{","[\\]"]`,
 		`{"k":"a\\\\\\\"b}c"}`,
 	}
-	// These are all under 64 bytes, so the block loop (and maskBlock with it) is
-	// never entered — but that is an accident of the corpus, not a property of
-	// the test, so gate here too rather than leave a trap for the next case
-	// somebody adds.
+	// Gated although these are all under 64 bytes and never reach maskBlock: a longer
+	// case added later would.
 	if fastSkipAvail {
 		for _, c := range cases {
 			data := []byte(c)
@@ -111,8 +101,7 @@ func TestSkipContainerFastMatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Test both the tail path (close at EOF) and the block path (close found
-		// inside a 32-byte block, with >=32 bytes of trailing slack after it).
+		// Close at EOF, and close with trailing bytes after it.
 		for _, pad := range []int{0, 40} {
 			data := append(append([]byte{}, doc...), []byte(strings.Repeat(" ", pad))...)
 			want, werr := refSkip(data, 0)
@@ -123,18 +112,13 @@ func TestSkipContainerFastMatches(t *testing.T) {
 						iter, pad, got, gerr, want, werr, doc)
 				}
 			}
-			// SkipValue is now the production dispatch; it must agree with the
-			// pre-existing skipContainer oracle on every valid value.
 			dgot, derr := SkipValue(data, 0)
 			if dgot != want || (werr == nil) != (derr == nil) {
 				t.Fatalf("iter %d pad %d: SkipValue=(%d,%v) ref=(%d,%v)\ndoc=%s",
 					iter, pad, dgot, derr, want, werr, doc)
 			}
 		}
-		// Truncation safety: a cut-off container must fail (not panic / OOB / read
-		// past end) on both the dispatch and the oracle — Get/Set rely on the error
-		// to reject malformed input. Any suffix of a single top-level container
-		// drops its close, so both must error.
+		// Any proper prefix drops the container's close, so both must report an error.
 		if len(doc) > 2 {
 			t1 := doc[:1+r.Intn(len(doc)-1)]
 			_, e1 := refSkip(t1, 0)
@@ -147,17 +131,12 @@ func TestSkipContainerFastMatches(t *testing.T) {
 	}
 }
 
-// boundaryDocs builds containers engineered around the 64-byte block grid: a
-// backslash run of every parity crossing the block boundary at every offset
-// (the prevEscaped carry between blocks), quotes landing exactly on the
-// boundary, deep bracket runs (the popcount bulk path and >64 depth), close
-// brackets at exact block edges, and close-heavy blocks that must take the
-// per-bit walk.
+// boundaryDocs builds containers around the 64-byte block grid: backslash runs of each parity
+// crossing it at every offset (the prevEscaped carry), quotes and closes on block edges, deep
+// bracket runs, and close-heavy blocks that take the per-bit walk.
 func boundaryDocs() []string {
 	var docs []string
-	// Escape runs straddling the boundary at every alignment and parity. The
-	// container scan starts at index 1, so pad lengths 40..80 sweep the run and
-	// its terminating quote across bytes 56..72 of the first block.
+	// The pad sweeps the run and its terminating quote across bytes 56..72 of the first block.
 	for pad := 40; pad <= 80; pad++ {
 		for nbs := 0; nbs <= 5; nbs++ {
 			body := strings.Repeat("x", pad) + strings.Repeat(`\`, nbs) + `"`
@@ -167,16 +146,13 @@ func boundaryDocs() []string {
 			docs = append(docs, `{"a":"`+body+`,"b":{"c":[1,"]"]}}`)
 		}
 	}
-	// Deep pure-bracket nesting: block-spanning open runs (bulk adds), then a
-	// close run that walks depth back down across blocks (bulk subtract until
-	// depth <= popcount, then the bit walk finds the crossing).
+	// Deep nesting: bulk popcount adds, then bulk subtracts until depth <= popcount, where
+	// the bit walk finds the crossing.
 	for n := 1; n <= 200; n += 7 {
 		docs = append(docs, strings.Repeat("[", n)+"1"+strings.Repeat("]", n))
 	}
-	// Close-dense blocks: many sibling empty objects, so op/cl interleave and
-	// depth stays low (the per-bit path fires every block).
+	// Close-dense blocks: depth stays low, so the per-bit path fires in every block.
 	docs = append(docs, "["+strings.TrimSuffix(strings.Repeat("{},", 100), ",")+"]")
-	// Containers whose close lands at/around exact block multiples.
 	for _, n := range []int{62, 63, 64, 65, 126, 127, 128, 129, 191, 192, 193} {
 		docs = append(docs, "["+strings.Repeat(" ", n)+"]")
 		docs = append(docs, `{"k":"`+strings.Repeat("y", n)+`"}`)
@@ -184,23 +160,14 @@ func boundaryDocs() []string {
 	return docs
 }
 
-// TestSkipContainerBoundaries runs the crafted block-boundary corpus through the
-// production skipContainerFast (whatever implementation is live on this arch)
-// against the scalar oracle, with and without trailing slack so both the block
-// and tail paths see every case. Its documents deliberately straddle the 64-byte
-// block grid, so they do reach maskBlock — hence the fastSkipAvail gate (see
-// TestSkipContainerFastMatches for why an ungated call is a SIGILL, not a
-// failure, on a pre-AVX2 amd64).
+// TestSkipContainerBoundaries runs the block-boundary corpus through skipContainerFast
+// against the scalar oracle.
 func TestSkipContainerBoundaries(t *testing.T) {
 	if !fastSkipAvail {
 		t.Skip("skipContainerFast's maskBlock has no SIMD implementation here")
 	}
-	// The pad is swept, not sampled at two points, because the container's
-	// close now lands in a BLOCK wherever it falls: the final < 64 bytes are
-	// read as an overlapping last block (see skipfast.go), so every offset of
-	// the close relative to both the 64-byte grid and the document's end is a
-	// distinct case, and the shift that aligns that block is off by one at
-	// exactly one of them.
+	// Every pad: the final < 64 bytes are read as an overlapping block, whose alignment shift
+	// depends on the distance from the close to the document's end.
 	for _, c := range boundaryDocs() {
 		for pad := 0; pad <= 80; pad++ {
 			data := []byte(c + strings.Repeat(" ", pad))
@@ -213,13 +180,9 @@ func TestSkipContainerBoundaries(t *testing.T) {
 	}
 }
 
-// testSkipVariantCorpus runs the boundary corpus plus a randomized document
-// fuzz through whatever skip implementation the dispatch flags currently
-// select, comparing each result (and truncation behavior) against the scalar
-// oracle. The per-arch variant tests flip the flags and call this once per
-// implementation, which is what locks the assembly loops (and their FP result
-// offsets, which the asmdecl vet pass cannot check — see the maskBlock gotcha
-// in AGENTS.md) to the tested Go bit math.
+// testSkipVariantCorpus runs the boundary corpus and a document fuzz through the live skip
+// implementation against the scalar oracle. The per-arch variant tests call it once per
+// implementation.
 func testSkipVariantCorpus(t *testing.T, name string) {
 	t.Helper()
 	docs := boundaryDocs()
@@ -234,10 +197,7 @@ func testSkipVariantCorpus(t *testing.T, name string) {
 			docs = append(docs, string(doc))
 		}
 	}
-	// Pads either side of the block grid as well as 0 and 70: the last < 64
-	// bytes of a document are an overlapping block whose alignment shift is a
-	// function of that distance (see TestSkipContainerBoundaries, which sweeps
-	// it exhaustively over the smaller boundary corpus).
+	// A sample of the pads that TestSkipContainerBoundaries sweeps.
 	for _, c := range docs {
 		for _, pad := range []int{0, 1, 31, 63, 64, 65, 70} {
 			data := []byte(c + strings.Repeat(" ", pad))
@@ -247,7 +207,6 @@ func testSkipVariantCorpus(t *testing.T, name string) {
 				t.Fatalf("%s: %q pad %d: fast=(%d,%v) ref=(%d,%v)",
 					name, c, pad, got, gerr, want, werr)
 			}
-			// Truncation safety per variant: cut anywhere, must error not panic.
 			if len(data) > 2 {
 				tr := data[:1+len(data)/2]
 				_, e1 := refSkip(tr, 0)
@@ -260,8 +219,7 @@ func testSkipVariantCorpus(t *testing.T, name string) {
 	}
 }
 
-// bigStringObject builds a string-heavy object: many "key":"value" pairs, the
-// shape Get/GetPaths skips over and where per-string SkipString calls dominate.
+// bigStringObject builds an object of many string pairs, where SkipString calls dominate.
 func bigStringObject(pairs int) []byte {
 	var b strings.Builder
 	b.WriteByte('{')
@@ -277,8 +235,7 @@ func bigStringObject(pairs int) []byte {
 	return []byte(b.String())
 }
 
-// numberObject: string keys but scalar (number) values — the ambiguous case for
-// a dispatch heuristic, since the keys are strings but the values are inert.
+// numberObject has string keys but scalar values.
 func numberObject(n int) []byte {
 	var b strings.Builder
 	b.WriteByte('{')
@@ -307,8 +264,7 @@ func numberArray(n int) []byte {
 	return []byte(b.String())
 }
 
-// nestedMixed: small objects in an array, a mix of strings/numbers — closer to a
-// real record array Get/GetPaths walks over.
+// nestedMixed builds an array of small objects mixing strings and numbers.
 func nestedMixed(n int) []byte {
 	var b strings.Builder
 	b.WriteByte('[')
@@ -335,8 +291,6 @@ func BenchmarkSkipContainer(b *testing.B) {
 	}
 	for _, s := range shapes {
 		s := s
-		// current: the pre-existing path directly (skipContainer), the A/B
-		// baseline. dispatch: SkipValue, which now routes through skipContainerFast.
 		b.Run(s.name+"/current", func(b *testing.B) {
 			b.SetBytes(int64(len(s.data)))
 			for i := 0; i < b.N; i++ {
@@ -362,14 +316,10 @@ func BenchmarkSkipContainer(b *testing.B) {
 	}
 }
 
-// testSkipTailSweep runs the boundary corpus through the live skip variant
-// with the container starting at several offsets and followed by every
-// padding up to 80 bytes. The assembly bodies take the final < 64 bytes of the
-// buffer themselves (skipBlocksTakesTail) — the AVX2 and NEON ones as the
-// buffer's last 64 bytes shifted by the lanes before the cursor, the AVX-512
-// one with a masked load of exactly the remainder — so the close landing at
-// every distance from the END of the buffer is a separate case of each, and so
-// is every cursor position the shift is computed from.
+// testSkipTailSweep runs the boundary corpus through the live skip variant at several start
+// offsets and every padding up to 80 bytes. The assembly bodies read the final < 64 bytes
+// themselves, by shift or masked load, so each cursor and close distance from the buffer's
+// end is a separate case.
 func testSkipTailSweep(t *testing.T, name string) {
 	t.Helper()
 	for _, c := range boundaryDocs() {

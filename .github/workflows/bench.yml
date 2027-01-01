@@ -1,8 +1,6 @@
 name: Benchmark
 
-# Manual only: benchmarking is slow (downloads the ~8 MB GeoJSON, runs every case
-# for 10s against four libraries) and the numbers are machine-specific, so it is
-# never run on push — only when explicitly dispatched.
+# Manual only: benchmarking is slow and the numbers are machine-specific.
 on:
   workflow_dispatch:
 
@@ -10,9 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  # Run the comparison suite on each architecture (the rendered summary is
-  # per-GOARCH: results_amd64.md, results_arm64.md). Each job uploads only its own
-  # file so the two never race to push; the commit job below collects both.
+  # Each job uploads only its own architecture's files, and the commit job collects them.
   bench:
     strategy:
       fail-fast: false
@@ -29,9 +25,7 @@ jobs:
         with:
           go-version-file: bench/go.mod
       - name: Run benchmarks
-        # run_bench.sh builds the main module (go 1.25) and tests the bench module
-        # (go 1.26); GOTOOLCHAIN=auto lets go fetch the required toolchain instead
-        # of failing under a pinned GOTOOLCHAIN=local.
+        # The bench module needs a newer Go than the main one; let go fetch it.
         env:
           GOTOOLCHAIN: auto
         run: make bench-md
@@ -39,14 +33,12 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: results-${{ matrix.arch }}
-          # Both per-arch summaries: the competitor comparison (results_<arch>.md)
-          # and the main-module microbenchmarks (pkg_results_<arch>.md).
+          # The library comparison and the package microbenchmarks.
           path: |
             bench/results_${{ matrix.arch }}.md
             bench/pkg_results_${{ matrix.arch }}.md
 
-  # Collect both architectures' results and commit them in a single push. The
-  # [skip ci] marker keeps this commit from triggering the push-driven CI workflow.
+  # [skip ci] keeps this commit from triggering the CI workflow.
   commit:
     needs: bench
     runs-on: ubuntu-latest
@@ -54,9 +46,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        # Check out the dispatched branch at its current tip (a real branch, not the
-        # trigger SHA in detached HEAD) so the results commit lands on — and pushes
-        # back to — the branch the workflow was run against, not the default branch.
+        # The branch the workflow was dispatched on, not its SHA, so the commit can be pushed.
         with:
           ref: ${{ github.ref_name }}
       - name: Download results
@@ -79,6 +69,5 @@ jobs:
           fi
           git add $files
           git commit -m "Update benchmark results [skip ci]"
-          # Push explicitly to the dispatched branch (not the implicit upstream,
-          # which is how earlier runs landed results on main).
+          # Push to the dispatched branch, not the implicit upstream.
           git push origin HEAD:${{ github.ref_name }}

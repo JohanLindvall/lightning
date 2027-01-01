@@ -123,13 +123,12 @@ Implementation guidance for the public `pkg/json` API.
 ## Escaping (`escape.go`)
 
 - `IndexEscape` finds the next byte that needs escaping: `indexEscapeSSE2` on amd64
-  (built like the string scanner — SSE2 first 32 bytes, then AVX2, then a 16-byte loop
-  and scalar tail; control bytes via `PMINUB(v, 0x1f) == v`; inputs under 16 bytes
-  skip the splat loads), `indexEscapeArm64` on arm64 (SVE2 `CMPLO #32`, otherwise
+  (the string scanner's body with another classifier; see
+  [SIMD scanning](simd.md#simd-scanning-and-skipping)), `indexEscapeArm64` on arm64 (SVE2 `CMPLO #32`, otherwise
   NEON `VUMIN`), SWAR `indexEscapeScalar` elsewhere. `SwarNeedsEscape` is the one
   spelling of the predicate.
 - `EscapeStringInto` picks SWAR or vector once per run: with fewer than `minVectorRun`
-  (48) bytes left it walks SWAR words, otherwise it probes one word and hands the clean
+  bytes left (`escapeScanMin`, per architecture: 32 on amd64, 48 on arm64) it walks SWAR words, otherwise it probes one word and hands the clean
   bulk to `IndexEscape`. Deciding per run keeps `indexEscape` inlinable; a per-word
   budget, a SWAR prescan inside `indexEscape` and an asm scalar peek are all slower.
 - `EscapeString` (Builder) escapes the tail into a stack `[128]byte` (non-escaping);

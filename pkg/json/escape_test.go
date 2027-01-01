@@ -8,12 +8,8 @@ import (
 	"unicode/utf8"
 )
 
-// escapeReference is a deliberately simple escaper used to validate the
-// SWAR/SIMD-optimized EscapeStringInto: byte-by-byte for ASCII, with non-ASCII
-// bytes walked rune-by-rune so every byte that is not part of a well-formed
-// UTF-8 sequence becomes U+FFFD (utf8.DecodeRune's r == RuneError && size == 1
-// convention, which is also encoding/json's) and valid sequences pass through
-// verbatim.
+// escapeReference is a byte-at-a-time reference for EscapeStringInto. Like encoding/json, it
+// replaces each byte that is not part of a well-formed UTF-8 sequence with U+FFFD.
 func escapeReference(s []byte) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
@@ -51,10 +47,8 @@ func escapeReference(s []byte) string {
 	return b.String()
 }
 
-// TestEscapeStringIntoReference checks EscapeStringInto against escapeReference
-// over every byte value (alone and embedded in clean runs that straddle the
-// 8-byte SWAR boundary) and a deterministic fuzz of byte slices biased toward
-// bytes that need escaping — exercising cross-lane borrow in the SWAR check.
+// TestEscapeStringIntoReference checks the escapers against escapeReference over every byte
+// value, UTF-8 corner cases and a fuzz biased toward bytes that need escaping.
 func TestEscapeStringIntoReference(t *testing.T) {
 	check := func(in []byte) {
 		t.Helper()
@@ -62,8 +56,7 @@ func TestEscapeStringIntoReference(t *testing.T) {
 		if got := string(EscapeStringInto(in, nil)); got != want {
 			t.Fatalf("EscapeStringInto(%q) = %q, want %q", in, got, want)
 		}
-		// EscapeString has its own dispatch (clean-prefix probe, UTF-8 decision);
-		// hold it to the same reference over the same corpus.
+		// EscapeString has its own dispatch, so check it too.
 		var sb strings.Builder
 		EscapeString(in, &sb)
 		if got := sb.String(); got != want {
@@ -73,34 +66,28 @@ func TestEscapeStringIntoReference(t *testing.T) {
 
 	for v := 0; v < 256; v++ {
 		check([]byte{byte(v)})
-		// Embed at offsets that cross the 8-byte word boundary. A high byte here
-		// is an isolated continuation/start byte between ASCII runs — ill-formed,
-		// so it must come back as U+FFFD.
+		// Embed across the 8-byte word boundary. A lone high byte must become U+FFFD.
 		buf := append([]byte("clean123"), byte(v))
 		buf = append(buf, "clean456"...)
 		check(buf)
 	}
 
-	// UTF-8 corners: valid multibyte sequences (which must pass through verbatim
-	// and not break clean runs), ill-formed shapes DecodeRune rejects byte by byte
-	// (truncations, bare continuations, overlongs, surrogates, out-of-range), and
-	// both straddling the scanner boundaries — the 8-byte SWAR word, the 16/32-byte
-	// SIMD blocks, and the 48-byte minVectorRun gate. Escapes on both sides of a
-	// multibyte char pin the dispatch back into the valid walk.
+	// Valid sequences, and ill-formed ones rejected byte by byte, straddling the scanner
+	// boundaries: the 8-byte SWAR word, the 16/32-byte SIMD blocks and minVectorRun.
 	utf8Cases := [][]byte{
 		[]byte("héllo"),
 		[]byte("héllo \"wörld\"\n"),
 		[]byte("日本語のテキスト"),
 		[]byte("emoji \U0001F600 tail"),
-		[]byte("\xc3"),                        // truncated 2-byte sequence
-		[]byte("abc\xc3"),                     // truncated at end of input
-		[]byte("\x80tail"),                    // bare continuation byte first
-		[]byte("a\xed\xa0\x80b"),              // surrogate half (rejected per byte)
-		[]byte("a\xc0\xafb"),                  // overlong encoding
-		[]byte("a\xf5\x80\x80\x80b"),          // out of range
-		[]byte("\xc3\x28"),                    // bad continuation
-		[]byte("ok\xffbad\xfe"),               // 0xff/0xfe never appear in UTF-8
-		[]byte(strings.Repeat("x", 47) + "é"), // straddles minVectorRun
+		[]byte("\xc3"),               // truncated 2-byte sequence
+		[]byte("abc\xc3"),            // truncated at end of input
+		[]byte("\x80tail"),           // bare continuation byte first
+		[]byte("a\xed\xa0\x80b"),     // surrogate half (rejected per byte)
+		[]byte("a\xc0\xafb"),         // overlong encoding
+		[]byte("a\xf5\x80\x80\x80b"), // out of range
+		[]byte("\xc3\x28"),           // bad continuation
+		[]byte("ok\xffbad\xfe"),      // 0xff/0xfe never appear in UTF-8
+		[]byte(strings.Repeat("x", minVectorRun-1) + "é"),
 		[]byte(strings.Repeat("x", 48) + "é" + strings.Repeat("y", 48)),
 		[]byte(strings.Repeat("x", 63) + "\xc3\xa9"),                       // straddles a 64-byte grid
 		[]byte(strings.Repeat("x", 31) + "\xc3" + strings.Repeat("y", 32)), // invalid at block edge
@@ -129,9 +116,7 @@ func TestEscapeStringIntoReference(t *testing.T) {
 		check(b)
 	}
 
-	// A second fuzz interleaving whole valid runes (multibyte included) with raw
-	// high bytes and escapes, so well-formed sequences and ill-formed bytes mix in
-	// the same input — the shape the per-byte fuzz above only rarely produces.
+	// Mix whole runes with raw high bytes and escapes, which the fuzz above rarely does.
 	for n := 0; n < 5000; n++ {
 		var b []byte
 		for k := r.Intn(16); k > 0; k-- {
@@ -150,14 +135,9 @@ func TestEscapeStringIntoReference(t *testing.T) {
 	}
 }
 
-// TestEscapeStringMatchesStdlibCoercion pins the doc claim that the escapers
-// substitute U+FFFD for ill-formed UTF-8 "exactly as encoding/json replaces them
-// when marshaling". The two escapers spell things differently — encoding/json
-// HTML-escapes <, > and &, and writes the replacement character as the six-byte
-// \ufffd escape where lightning emits its raw three UTF-8 bytes — so equality is
-// checked where it is defined: the string VALUE both encodings decode back to.
-// A premise check asserts the stdlib really coerced each ill-formed input, so
-// the differential cannot pass vacuously on a corpus of valid strings.
+// TestEscapeStringMatchesStdlibCoercion compares decoded values, since encoding/json also
+// HTML-escapes and spells the replacement character \ufffd. Ill-formed inputs are checked to
+// be coerced by encoding/json, so that the comparison is not vacuous.
 func TestEscapeStringMatchesStdlibCoercion(t *testing.T) {
 	corpus := [][]byte{
 		[]byte("plain ascii"),
@@ -206,16 +186,8 @@ func TestEscapeStringMatchesStdlibCoercion(t *testing.T) {
 	}
 }
 
-// TestEscapeStringIntoOutBuffers locks the out contract EscapeStringInto
-// documents — out must not overlap s — by exercising the buffers that satisfy it:
-// a nil out, an out that already holds content (the escaped form is *appended*,
-// leaving what was there), and an out reused across calls with out[:0]. Each one
-// must yield exactly escapeReference's answer and leave s untouched.
-//
-// The aliased form the doc used to invite (out == s[:0], by analogy with
-// UnescapeStringInto) is deliberately not exercised: escaping lengthens, so the
-// appends overrun the bytes the scan has yet to read and the result is garbage.
-// There is nothing to lock about it beyond the sentence in the doc.
+// TestEscapeStringIntoOutBuffers covers out as nil, non-empty (the result is appended) and
+// reused. out == s[:0] is not covered: escaping lengthens, so overlap is forbidden.
 func TestEscapeStringIntoOutBuffers(t *testing.T) {
 	const prefix = `{"k":"`
 	for _, bc := range escapeBenchCases {
@@ -227,13 +199,10 @@ func TestEscapeStringIntoOutBuffers(t *testing.T) {
 				t.Errorf("nil out: got %q, want %q", got, want)
 			}
 
-			// An out with content: EscapeStringInto appends, so the caller can
-			// build a whole JSON member in one buffer.
 			if got := string(EscapeStringInto(bc.in, []byte(prefix))); got != prefix+want {
 				t.Errorf("out with content: got %q, want %q", got, prefix+want)
 			}
 
-			// A reused buffer, both when it has room and when it must grow.
 			for _, capacity := range []int{0, 1, 6*len(bc.in) + 8} {
 				buf := make([]byte, 0, capacity)
 				if got := string(EscapeStringInto(bc.in, buf[:0])); got != want {
@@ -248,17 +217,12 @@ func TestEscapeStringIntoOutBuffers(t *testing.T) {
 	}
 }
 
-// altEscaping names the unescapeCases whose canonical JSON body (in) uses an
-// escape the escaper does not emit, so EscapeString's output differs from in:
-// the escaper leaves '/' unescaped and renders other control bytes as \u00XX
-// rather than \b/\f. For these, only the round-trip is checked.
+// altEscaping names the unescapeCases whose input uses an escape the escaper does not emit,
+// so only the round trip is checked.
 var altEscaping = map[string]bool{"slash": true, "backspace formfeed": true}
 
 func Test_unit_EscapeString(t *testing.T) {
-	// Escape the decoded form of every valid UnescapeString case and check both
-	// the exact output and the round-trip, exercising the escaper over the same
-	// inputs as TestUnescapeString. (The wantErr cases are malformed escape
-	// input, which does not apply to escaping.)
+	// Escape the decoded form of every valid UnescapeString case.
 	for _, tt := range unescapeCases {
 		if tt.wantErr {
 			continue
@@ -270,18 +234,14 @@ func Test_unit_EscapeString(t *testing.T) {
 			EscapeString(decoded, &sb)
 			escaped := sb.String()
 
-			// Exact output: for the ordinary cases EscapeString reproduces the
-			// canonical body in.
 			if !altEscaping[tt.name] && escaped != tt.in {
 				t.Fatalf("EscapeString(%q) = %q, want %q", tt.want, escaped, tt.in)
 			}
 
-			// EscapeStringInto must agree with EscapeString.
 			if into := string(EscapeStringInto(decoded, nil)); into != escaped {
 				t.Fatalf("EscapeStringInto = %q, EscapeString = %q", into, escaped)
 			}
 
-			// Round-trip: unescaping the escaped form reproduces the original.
 			got, err := UnescapeString([]byte(escaped))
 			if err != nil {
 				t.Fatalf("UnescapeString(%q): %v", escaped, err)
@@ -293,9 +253,7 @@ func Test_unit_EscapeString(t *testing.T) {
 	}
 }
 
-// Realistic corpus of raw (unescaped) string values to escape, covering the
-// no-escape fast path and a range of escape densities (quotes, backslashes,
-// newlines, and control bytes that expand to the 6-byte \u00XX form).
+// escapeBenchCases are raw string values over a range of escape densities.
 var escapeBenchCases = []struct {
 	name string
 	in   []byte
@@ -315,10 +273,8 @@ var escapeBenchCases = []struct {
 	{"invalid_utf8_dense", []byte(strings.Repeat("ok\xff\xc3(bad\x80 ", 12))},
 }
 
-// BenchmarkEscapeString measures escaping onto a reused strings.Builder, the
-// common "write a JSON string field" path. EscapeString allocates a scratch
-// slice per call, so this is not allocation-free; see BenchmarkEscapeStringInto
-// for the buffer-reuse form.
+// BenchmarkEscapeString escapes onto a reused strings.Builder; EscapeString allocates a
+// scratch slice per call.
 func BenchmarkEscapeString(b *testing.B) {
 	for _, bc := range escapeBenchCases {
 		b.Run(bc.name, func(b *testing.B) {
@@ -334,9 +290,8 @@ func BenchmarkEscapeString(b *testing.B) {
 	}
 }
 
-// BenchmarkEscapeStringInto measures the allocation-free form: escaping into a
-// reusable out buffer. The buffer is sized once for the worst case (every byte
-// expanding to the 6-byte \u00XX form) so append never reallocates.
+// BenchmarkEscapeStringInto escapes into a buffer sized for the worst case, so that append
+// never reallocates.
 func BenchmarkEscapeStringInto(b *testing.B) {
 	for _, bc := range escapeBenchCases {
 		b.Run(bc.name, func(b *testing.B) {

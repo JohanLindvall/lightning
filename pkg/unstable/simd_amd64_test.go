@@ -8,23 +8,9 @@ import (
 	"testing"
 )
 
-// TestIndexVariantsFlip differentially tests both dispatch arms of the three
-// string scanners against the scalar oracle — the live-flag run in
-// TestIndexFunctionsMatchScalar only exercises the widest path the machine
-// supports, so the pure-SSE2 long-string loop (taken when useAVX2 is false)
-// would otherwise go untested on any modern box. Mirrors TestSkipBlocksVariants'
-// flag-flip pattern. Inputs: every target byte at every offset of a 320-byte
-// clean base (the AVX2 tail runs several full iterations, with leftovers for
-// the 16-byte and scalar tails), plus random mixtures whose special bytes land
-// anywhere relative to the 32-byte block boundaries. 0x20 (space) sits just
-// past indexEscape's control-byte boundary and must never match.
-//
-// An AVX-512BW 64-byte kmask tail for these loops was implemented, verified,
-// and reverted: interleaved A/B measured string_unicode +1.55% (p=0.040, n=16)
-// and gsoc_2018 flat — Zen 4 double-pumps zmm ops on a 256-bit datapath and the
-// loop is load-port-bound, so unlike skipBlocksAVX512 (which cut 7 instructions
-// per class to 2) the wide form removes almost nothing while the added code
-// shifts alignment. See AGENTS.md's tried-and-rejected entry.
+// TestIndexVariantsFlip tests the SSE2 and AVX2 arms of the string scanners against the
+// scalar oracle, as the host runs only one of them. Every byte is tried at every offset of a
+// 320-byte base, then random mixtures.
 func TestIndexVariantsFlip(t *testing.T) {
 	avx2 := useAVX2
 	defer func() { useAVX2 = avx2 }()

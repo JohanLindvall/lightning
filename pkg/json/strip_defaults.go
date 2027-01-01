@@ -6,48 +6,37 @@ import (
 	"github.com/JohanLindvall/lightning/pkg/unstable"
 )
 
-// WhitespaceMode selects how StripDefaults treats inter-token whitespace in the
-// input. The zero value, RemoveWhitespace, is the safe default: it tolerates any
-// whitespace and produces compact output.
+// WhitespaceMode selects how [StripDefaults] treats whitespace between tokens. The zero
+// value is RemoveWhitespace.
 type WhitespaceMode int
 
 const (
-	// RemoveWhitespace scans past inter-token whitespace and drops it: the output
-	// is compact regardless of how the input was formatted.
+	// RemoveWhitespace tolerates any whitespace and produces compact output.
 	RemoveWhitespace WhitespaceMode = iota
-	// AssumeCompact asserts the input has no inter-token whitespace (the form
-	// compact serializers emit) and skips the whitespace scans entirely — faster,
-	// but it misreads input that actually contains whitespace. Output is compact.
+	// AssumeCompact asserts that the input has no whitespace between tokens. It is
+	// faster, but misreads input that has any.
 	AssumeCompact
-	// PreserveWhitespace keeps the input's inter-token whitespace around surviving
-	// content, so a pretty-printed document stays pretty-printed; only the dropped
-	// members (and their whitespace) are removed.
+	// PreserveWhitespace keeps the whitespace around surviving content, except for any
+	// between a value and the comma after it. Dropped members take theirs along.
 	PreserveWhitespace
 )
 
-// StripDefaults copies the JSON document in input to output, dropping every object
-// member whose value is a "default" — byte-equal to one of defaults, compared
-// against the bare token: the unquoted contents for a string value, the literal
-// token for a number/keyword — and then dropping any object or array that this
-// leaves empty. Empty values are not special-cased: list an empty entry ("") in
-// defaults to drop them. A member is kept despite a default value when its
-// (unquoted) key is byte-equal to one of keep.
+// StripDefaults copies the JSON document in input to output, dropping every object member
+// and array element whose value is a default, then every object or array that is empty or
+// left empty. That cascades, so the result may be empty.
 //
-// output is filled from the front and the populated prefix is returned; input is
-// not modified. StripDefaults never lengthens the document, so output needs room
-// for at most len(input) bytes — it is grown (allocated) only when cap(output) is
-// smaller, mirroring UnescapeStringInto. Pass output == input[:0] to strip in
-// place: the walk never writes past its own read cursor, so it only ever
-// overwrites bytes it has already consumed, and the result is byte-identical to
-// the one a separate output buffer produces. The returned slice aliases
-// whichever buffer was written.
+// A value is a default when it is byte-equal to one of defaults, compared with a string's
+// contents (without quotes, escapes intact) or a scalar's literal token. To drop empty
+// strings, list an empty entry. A member that would be dropped is kept, with its original
+// value, if its unquoted key is byte-equal to one of keep.
 //
-// StripDefaults is best effort and forgiving of malformed input: on the first
-// byte it cannot make sense of it copies the remainder of input through verbatim
-// rather than failing.
+// The returned slice aliases output, which is reallocated only if cap(output) <
+// len(input). Pass input[:0] as output to strip in place, with the same result; otherwise
+// output must not overlap input, which is then not modified.
 //
-// String values keep their surrounding quotes and escapes, scalars keep their
-// literal token. ws controls inter-token whitespace handling — see WhitespaceMode.
+// Malformed input is not an error: from the first byte StripDefaults cannot interpret,
+// the remainder is copied through verbatim. Use [StripDefaultsChecked] for untrusted
+// input.
 func StripDefaults(input, output []byte, defaults, keep [][]byte, ws WhitespaceMode) []byte {
 	if cap(output) < len(input) {
 		output = make([]byte, len(input))
@@ -62,18 +51,10 @@ func StripDefaults(input, output []byte, defaults, keep [][]byte, ws WhitespaceM
 		defaultLens: lenSet(defaults),
 		keepLens:    lenSet(keep),
 		ws:          ws,
-		// The kept-member snapshot exists solely because writing the output over
-		// the input destroys bytes a kept member still needs (see snapshotMember).
-		// With an output buffer of its own the input is only ever read, so the
-		// snapshot would be a copy nobody reads — and the allocation for it is the
-		// one this package promises not to make. Taking it only in place keeps
-		// both properties. Conservative by construction: the comparison answers
-		// "same backing array", and anything it cannot prove separate still
-		// snapshots.
+		// SameBuffer compares only where the buffers start, which covers input[:0], the
+		// one overlap StripDefaults allows.
 		inPlace: unstable.SameBuffer(output, input),
 	}
-	// Whitespace at the document start is tolerated (and preserved when asked) for
-	// every mode; handle's own skips honor ws thereafter.
 	start := unstable.SkipWS(input, 0)
 	write := 0
 	if ws == PreserveWhitespace {
@@ -86,11 +67,8 @@ func StripDefaults(input, output []byte, defaults, keep [][]byte, ws WhitespaceM
 	return output[:write]
 }
 
-// lenSet returns a bitmask with bit n set for every entry of items whose length
-// is n. Lengths >= 64 set the top bit, so a too-long token never short-circuits
-// (it falls through to the scan, which still compares correctly). Used to skip
-// the list scan for tokens whose length matches no candidate — the common case,
-// since most JSON values and keys are longer than any default or kept key.
+// lenSet returns a mask with bit n set for every item of length n, and bit 63 for all
+// longer ones. It lets most tokens skip the list scan.
 func lenSet(items [][]byte) uint64 {
 	var m uint64
 	for _, it := range items {
@@ -103,7 +81,7 @@ func lenSet(items [][]byte) uint64 {
 	return m
 }
 
-// hasLen reports whether n could match an entry summarized by mask m.
+// hasLen reports whether an item summarized by m may have length n.
 func hasLen(m uint64, n int) bool {
 	if n >= 64 {
 		n = 63
@@ -111,13 +89,8 @@ func hasLen(m uint64, n int) bool {
 	return m&(uint64(1)<<n) != 0
 }
 
-// stripper carries the read buffer (in), write buffer (out) and the caller's
-// default-value and keep-key lists through the recursive walk in handle.
-// defaultLens/keepLens summarize the candidate lengths (see lenSet) so a token
-// of non-matching length skips the scan. scratch holds the one member shape that
-// has to be re-read after out has been written over it — see handle's container
-// case; it stays nil unless such a member appears, so the common walk allocates
-// nothing.
+// stripper is the state of one StripDefaults walk. scratch holds the original bytes of a
+// kept member that in-place output overwrites; see snapshotMember.
 type stripper struct {
 	in          []byte
 	out         []byte
@@ -130,9 +103,7 @@ type stripper struct {
 	scratch     []byte // last: the fields above keep the offsets the walk loads from
 }
 
-// isDefault reports whether a scalar value should be dropped: one byte-equal to a
-// caller-supplied default. The empty token counts only when "" is among defaults
-// (the length pre-filter rejects it otherwise), so empties are opt-in.
+// isDefault reports whether value, a bare token, is one of the defaults.
 func (s *stripper) isDefault(value []byte) bool {
 	n := len(value)
 
@@ -152,9 +123,7 @@ func (s *stripper) isDefault(value []byte) bool {
 	return false
 }
 
-// keepKey reports whether a member with a default value should be kept anyway.
-// key is the raw key token including its surrounding quotes; the comparison is
-// against the bare name, so keep entries are unquoted (e.g. []byte("WallTimeMs")).
+// keepKey reports whether key, a token including its quotes, is one of the keep keys.
 func (s *stripper) keepKey(key []byte) bool {
 	if len(key) >= 2 {
 		key = key[1 : len(key)-1]
@@ -171,12 +140,9 @@ func (s *stripper) keepKey(key []byte) bool {
 	return false
 }
 
-// emitField appends a kept object member to out at write and returns the new
-// write. In PreserveWhitespace mode it copies the verbatim span in[wsStart:valEnd]
-// — leading whitespace, key, the ':' and any whitespace around it, and the value
-// — so the input's formatting survives. Otherwise it emits compact "key":value:
-// one copy of the whole span when key, colon and value are already adjacent (the
-// usual compact case), else key + a synthesized ':' + value.
+// emitField appends an object member to out at write and returns the new write. It copies
+// in[wsStart:valEnd] verbatim under PreserveWhitespace, and otherwise emits key, colon
+// and value without the whitespace between them.
 func (s *stripper) emitField(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) int {
 	in, out := s.in, s.out
 	if s.ws == PreserveWhitespace {
@@ -191,11 +157,8 @@ func (s *stripper) emitField(write, wsStart, keyStart, keyEnd, colonPos, valStar
 	return write + copy(out[write:], in[valStart:valEnd])
 }
 
-// compactValue copies src to dst with inter-token whitespace dropped, and returns
-// the number of bytes written. String tokens are copied whole, so a space inside a
-// string survives; a truncated string (malformed input) falls back to copying the
-// rest verbatim, which is the same "pass through what you cannot interpret" answer
-// the rest of this file gives.
+// compactValue copies src to dst without the whitespace between tokens and returns the
+// number of bytes written. From an unterminated string on, src is copied verbatim.
 func compactValue(dst, src []byte) int {
 	n := 0
 	for i := 0; uint(i) < uint(len(src)); {
@@ -218,14 +181,9 @@ func compactValue(dst, src []byte) int {
 	return n
 }
 
-// emitKept emits a member that is kept although its value was dropped, from its
-// original bytes. valStart is the byte after the colon.
-//
-// It is the one piece of output this walker emits without having decided every byte
-// of it: elsewhere the bytes are copied token by token, here a whole original span
-// is replayed. So RemoveWhitespace has to be re-imposed: the run after the colon is
-// dropped, and a container value goes through compactValue. PreserveWhitespace wants
-// the span verbatim by definition and AssumeCompact by assertion.
+// emitKept is emitField for a member kept although its value was dropped. valStart is
+// just past the colon. The value is original bytes the walk did not copy token by token,
+// so RemoveWhitespace has to be applied here.
 func (s *stripper) emitKept(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) int {
 	if s.ws != RemoveWhitespace {
 		return s.emitField(write, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd)
@@ -243,36 +201,24 @@ func (s *stripper) emitKept(write, wsStart, keyStart, keyEnd, colonPos, valStart
 	return write + copy(out[write:], in[valStart:valEnd])
 }
 
-// The two non-offset values of handle's per-member snapBase (see there): no early
-// keep decision was taken, and one was taken and came out negative.
+// Values of handle's snapBase that are not offsets: no early keep decision was made, and
+// one was made to drop the member.
 const (
 	snapNone    = -1
 	snapDropped = -2
 )
 
-// snapshotMember takes the early drop-or-keep decision for a member whose value
-// is the container at in[read], and, when the key is kept, the copy of the
-// member's original bytes that handle will need if that container strips to
-// nothing. It returns the snapBase handle carries: snapDropped, or the base
-// offset (wsStart) of the copy in s.scratch.
-//
-// It is deliberately out of line. The work is per container member and reached
-// through a cold branch, while handle is a large function whose object-member
-// loop is the hot one in this package's profile — expanding this into it grew the
-// loop's body and cost the pretty-printed benchmark a few percent for nothing.
+// snapshotMember decides early whether to keep the member whose container value is at
+// in[read], and saves its original bytes in s.scratch if handle will overwrite them. It
+// returns handle's snapBase: snapDropped, or wsStart, where the saved bytes begin. It is
+// out of line to keep handle's hot loop small.
 func (s *stripper) snapshotMember(read, wsStart, keyStart, keyEnd int) int {
 	in := s.in
 	if !s.keepKey(in[keyStart:keyEnd]) {
 		return snapDropped
 	}
-	// The copy has to reach as far as the walk will, and the walk stops at the
-	// end of the value — which SkipValue finds over the same bytes with the same
-	// string handling. Malformed input is the one place the two can disagree, and
-	// there the walk may run to the end of the document, so cover that far.
 	if !s.inPlace {
-		// Nothing will overwrite in, so finishEarly can re-emit straight from it.
-		// It reaches that arm on its own: the snapshot-length test below fails
-		// against an empty scratch, which is exactly the "no snapshot" state.
+		// SkipValue and the walk can disagree on where a malformed value ends.
 		return wsStart
 	}
 	snapEnd, err := unstable.SkipValue(in, read)
@@ -283,20 +229,15 @@ func (s *stripper) snapshotMember(read, wsStart, keyStart, keyEnd int) int {
 	return wsStart
 }
 
-// finishEarly finishes a member whose value was a container that stripped to
-// nothing and whose keep decision was therefore taken early, in snapshotMember:
-// it drops the member, or re-emits it, and reports whether it emitted anything.
-// Out of line for the same reason snapshotMember is — both arms are cold, and
-// expanding them into handle's member loop only lengthens it.
+// finishEarly finishes a member whose container value stripped to nothing, after
+// snapshotMember's decision: it drops or re-emits the member and reports whether it
+// emitted it. It is out of line to keep handle's hot loop small.
 func (s *stripper) finishEarly(snapBase, write, localStartWrite, wsStart, keyStart, keyEnd, colonPos, valStart, valEnd int) (int, bool) {
 	if snapBase == snapDropped {
 		return localStartWrite, false // rewind: drop the member (and its whitespace/comma)
 	}
-	// Re-emit from the snapshot: whenever output aliases input, the member's own
-	// bytes have been written over by the speculative write and the recursion. The
-	// snapshot stops short only when the walk ran past the end SkipValue found over
-	// the same bytes, which takes malformed input, or when none was needed; the
-	// input is then the source.
+	// The snapshot is too short when none was needed, or when malformed input made the
+	// walk run past the end SkipValue found. The input is then the source.
 	if valEnd-snapBase > len(s.scratch) {
 		snapBase = 0
 	} else {
@@ -307,20 +248,11 @@ func (s *stripper) finishEarly(snapBase, write, localStartWrite, wsStart, keySta
 	return s.emitKept(write, wsStart-snapBase, keyStart-snapBase, keyEnd-snapBase, colonPos-snapBase, valStart-snapBase, valEnd-snapBase), true
 }
 
-// handle strips the value beginning at in[read], appending the kept bytes at
-// out[write], and returns the read and write offsets just past it. A value that
-// strips away to nothing leaves write unchanged, which is how callers detect a
-// dropped member or an emptied container.
-//
-// depth is the number of enclosing containers. handle recurses once per nesting
-// level, so the bound below is what keeps a deeply nested document from
-// exhausting the stack — a Go stack overflow being fatal and unrecoverable. Past
-// unstable.MaxDepth it stops stripping and ejects, which is the same best-effort
-// response this walker already gives malformed input.
+// handle strips the value at in[read], writing the kept bytes at out[write], and returns
+// both offsets just past it. A value stripped to nothing leaves write unchanged. depth is
+// the number of enclosing containers, bounded because handle recurses per level.
 func (s *stripper) handle(read, write, depth int) (int, int) {
 	in, out := s.in, s.out
-	// compact: don't scan for whitespace (input asserted to have none).
-	// preserve: copy surviving inter-token whitespace through to the output.
 	compact := s.ws == AssumeCompact
 	preserve := s.ws == PreserveWhitespace
 	dataLen := len(in)
@@ -333,8 +265,7 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 	if uint(read) >= uint(dataLen) {
 		return read, write
 	}
-	// eject copies the unconsumed remainder of input through verbatim, the
-	// best-effort response to a byte the walk cannot interpret.
+	// eject copies the unread remainder of the input through verbatim.
 	eject := func() (int, int) {
 		return dataLen, write + copy(out[write:], in[read:])
 	}
@@ -346,17 +277,9 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 	case '{', '[':
 		open, closer := in[read], in[read]+2
 		read++
-		// Peek past inter-token whitespace for the close, exactly as the member-value
-		// container branch below does. Without the peek "{ }" was not recognized as
-		// empty, so the member loop hit '}' where it wanted a key and fell into
-		// eject() — which by contract copies the *whole remaining input* through
-		// verbatim, leaving every later member unstripped (and, in RemoveWhitespace
-		// mode, unminified) behind output that still looks like valid JSON. read is
-		// deliberately left where it was when the container is not empty: the member
-		// loop needs the leading whitespace to preserve it. (The skip is expanded
-		// here rather than factored into a helper: a helper wrapping the two-compare
-		// fast path plus SkipWSRun costs more than the inliner's budget, so it would
-		// cost a call frame per container.)
+		// Recognize an empty container, leaving read in place otherwise so the loop can
+		// preserve the whitespace. The whitespace skips in handle are written out: a
+		// helper would not inline.
 		peek := read
 		if !compact && uint(peek) < uint(len(in)) && in[peek] <= ' ' {
 			peek++
@@ -377,12 +300,8 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 				out[write] = ','
 				write++
 			}
-			// Where the member's own bytes begin — just past the separator
-			// comma. The container value branch below rewinds an emptied value
-			// here, not to localStartWrite: the keepKey path may still emit the
-			// member, and the comma belongs with it (rewinding past the comma
-			// produced {"a":1"b":{...}} — invalid JSON). Dropping the member
-			// entirely still rewinds to localStartWrite, comma included.
+			// An emptied container value rewinds to here, since a kept key still needs
+			// the comma. Dropping the member rewinds to localStartWrite.
 			postComma := write
 			wsStart := read
 			if !compact && uint(read) < uint(len(in)) && in[read] <= ' ' {
@@ -407,9 +326,8 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 					return eject()
 				}
 				keyStart := read
-				// Inline the no-escape close-quote scan (one SIMD pass) so the common
-				// unescaped key skips SkipString's non-inlinable call frame; escaped or
-				// truncated keys fall back to SkipString. Same trick on the value reads below.
+				// SkipString's no-escape path, written out to spare the common key its
+				// call.
 				ke := unstable.IndexCloseOrEscapeAt(in, read+1)
 				keyEnd := ke + 1
 				if uint(ke) >= uint(dataLen) || in[ke] != '"' {
@@ -427,7 +345,6 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 				}
 				colonPos := read
 				if uint(read) >= uint(dataLen) || in[read] != ':' {
-					// Missing ':' — copy the key, then eject.
 					write += copy(out[write:], in[keyStart:keyEnd])
 					return eject()
 				}
@@ -441,15 +358,8 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 					}
 				}
 				valueEmpty := true
-				// A container value is the one member shape whose bytes reach out
-				// before the member's fate is known, so that branch has to decide
-				// early and hand the answer down to the drop-or-keep block below;
-				// see the '{', '[' case. One int carries it, to keep this loop's
-				// live set where it was: snapNone (the ordinary path — nothing has
-				// been written for this member, so that block can still read the key
-				// and the value out of the input), snapDropped (decided early, not a
-				// kept key), or the base offset in s.scratch of the snapshot of the
-				// member's original bytes (decided early, kept).
+				// snapBase is snapNone, snapDropped, or the offset in the input at which
+				// the member saved by snapshotMember begins.
 				snapBase := snapNone
 				if uint(read) < uint(dataLen) {
 					switch in[read] {
@@ -459,7 +369,6 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 						if uint(ve) >= uint(dataLen) || in[ve] != '"' {
 							var err error
 							if valEnd, err = unstable.SkipString(in, read); err != nil {
-								// Bad string: eject from the original position.
 								read, write = tmpRead, localStartWrite
 								return eject()
 							}
@@ -482,44 +391,22 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 							read = peek + 1 // empty nested container — drop the member
 							break
 						}
-						// Everything below this point writes speculatively: the key
-						// and colon (or the preserved prefix), then whatever the
-						// recursion emits, all rewound if the value strips to
-						// nothing. out may alias in — StripDefaults documents
-						// output == input[:0] — so those writes land on this
-						// member's own bytes, and both things the drop-or-keep
-						// decision below needs would then be read back clobbered:
-						// the key (silently flipping the decision) and the original
-						// span a kept member is re-emitted from. Take them here,
-						// while the input is certainly intact. The keep test is a
-						// pure function of the key, so it can simply move; the bytes
-						// need a copy, taken only when the key is kept so that the
-						// ordinary member costs nothing and allocates nothing.
+						// From here on the member is written speculatively and rewound if
+						// its value strips to nothing. In place, those writes destroy the
+						// key and the original bytes that deciding and re-emitting would
+						// need, so both are taken first.
 						//
-						// One scratch serves every nesting level: a deeper frame
-						// overwrites it only by snapshotting a kept member of its
-						// own, and such a member is then always emitted (stripped or
-						// verbatim), which leaves every container enclosing it
-						// non-empty — so no outer frame ever reaches back for a
-						// snapshot a deeper one replaced.
+						// One scratch serves every level. A deeper frame overwrites it
+						// only for a kept member, which is always emitted, so the
+						// enclosing containers are not empty and never need their own
+						// snapshot.
 						//
-						// Only a kept key needs any of that, and only a key whose
-						// length matches a keep entry can be kept — keepKey's own
-						// length pre-filter, which is exact in the negative
-						// direction. Leading with it keeps the ordinary container
-						// member (empty keep list, or no candidate of that length)
-						// at one compare instead of a call; a container-dense
-						// document has as many of those as it has members, and a
-						// call each measured ~4% on the pretty benchmark. The key
-						// span is the quotes plus the name, and both key reads above
-						// land past a closing quote, so it is never below 2 and the
-						// subtraction never hands hasLen a negative shift.
+						// hasLen leads to spare most members the call. The key token
+						// includes its quotes, so the length is never negative.
 						snapBase = snapDropped
 						if hasLen(s.keepLens, keyEnd-keyStart-2) {
 							snapBase = s.snapshotMember(read, wsStart, keyStart, keyEnd)
 						}
-						// Non-empty nested value: write key + colon (or the verbatim
-						// "ws key : ws" prefix when preserving), then recurse.
 						if preserve {
 							write += copy(out[write:], in[wsStart:read])
 						} else {
@@ -546,9 +433,8 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 				if valueEmpty {
 					switch {
 					case snapBase != snapNone:
-						// Decided early because the value was a container: both
-						// outcomes live in finishEarly, out of line. written only
-						// ever goes true, so a dropped member must not clear it.
+						// Decided early. written never goes back to false, so a dropped
+						// member must not clear it.
 						var emitted bool
 						write, emitted = s.finishEarly(snapBase, write, localStartWrite, wsStart, keyStart, keyEnd, colonPos, tmpRead, read)
 						written = written || emitted
@@ -611,8 +497,7 @@ func (s *stripper) handle(read, write, depth int) (int, int) {
 	}
 }
 
-// delimTable maps each byte to true if it terminates a JSON scalar value:
-// whitespace (<= ' '), '{', '}', '[', ']' or ','.
+// delimTable marks the bytes that end a scalar.
 var delimTable = func() (t [256]bool) {
 	for c := 0; c <= ' '; c++ {
 		t[c] = true
@@ -623,8 +508,8 @@ var delimTable = func() (t [256]bool) {
 	return
 }()
 
-// findDelimiter returns the index of the first scalar-terminating byte at or
-// after offset (per delimTable), or len(input) if none remains.
+// findDelimiter returns the index of the first byte at or after offset that ends a
+// scalar, or len(input).
 func findDelimiter(input []byte, offset int) int {
 	for end := len(input); uint(offset) < uint(end); offset++ {
 		if delimTable[input[offset]] {

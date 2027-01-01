@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Keep the original escape grammar and offsets as a scalar oracle. It uses
-// neither the decoder's lookup tables nor the optimized literal-run scanner.
+// strictStringEscapedReference is a scalar oracle for the escape grammar and offsets. It must
+// not use the decoder's lookup tables or literal-run scanner.
 func strictStringEscapedReference(data []byte, i int) (int, error) {
 	for {
 		i++ // backslash

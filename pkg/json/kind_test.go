@@ -10,12 +10,11 @@ func TestKindOf(t *testing.T) {
 		`""`: KindString, `"a"`: KindString, `"a\"b"`: KindString, ` "x"`: KindString,
 		`[]`: KindArray, `[1,2]`: KindArray, ` [ ] `: KindArray,
 		`{}`: KindObject, `{"a":1}`: KindObject,
-		// Not a value at all.
 		``: KindInvalid, ` `: KindInvalid, "\n": KindInvalid,
 		`nul`: KindInvalid, `nullx`: KindInvalid, `null null`: KindInvalid, `truex`: KindInvalid, `True`: KindInvalid, `TRUE`: KindInvalid,
 		`fals`: KindInvalid, `x`: KindInvalid, `'a'`: KindInvalid, `.5`: KindInvalid, `NaN`: KindInvalid, `Infinity`: KindInvalid, `undefined`: KindInvalid,
-		// Classified by the opening byte, as the scanner dispatches: a
-		// malformed string, number or container is still its kind.
+		// Classified by the opening byte, so a malformed string, number or container still has
+		// its kind.
 		`"unterminated`: KindString, `1x`: KindNumber, `-`: KindNumber, `[1,`: KindArray, `{"a":`: KindObject,
 	}
 	for in, want := range cases {
@@ -25,9 +24,8 @@ func TestKindOf(t *testing.T) {
 	}
 }
 
-// Every value DecodeAny accepts is classified as the Go type DecodeAny
-// produced for it — the six kinds against the six representations — and so
-// is every member and element of it, read back through the walkers.
+// Every value, member and element DecodeAny accepts is classified as the Go type DecodeAny
+// produces for it.
 func TestKindOfAgreesWithDecodeAny(t *testing.T) {
 	kindOfValue := func(v any) Kind {
 		switch v.(type) {
@@ -88,13 +86,8 @@ func TestKindString(t *testing.T) {
 	}
 }
 
-// TestKindOfWhitespaceIsThePackagesOwn pins the rule KindOf tolerates at both
-// ends of a value: this package's whitespace is every byte <= 0x20, the
-// one-compare shortcut unstable.SkipWS takes and the decoder and Valid inherit
-// (AGENTS.md's whitespace rule records why it is deliberate). An earlier form
-// skipped leading bytes by that rule and trailing ones by the grammar's
-// four-byte set, so it called `null` followed by a NUL invalid while Valid and
-// DecodeAny accepted the same document.
+// TestKindOfWhitespaceIsThePackagesOwn pins that KindOf treats every byte <= 0x20 as
+// whitespace at both ends of a value, as Valid and DecodeAny do.
 func TestKindOfWhitespaceIsThePackagesOwn(t *testing.T) {
 	for _, ws := range []string{" ", "\t", "\n", "\r", "\x00", "\x01", "\x1f", "\x20"} {
 		for _, c := range []struct {
@@ -106,16 +99,12 @@ func TestKindOfWhitespaceIsThePackagesOwn(t *testing.T) {
 				if got != c.want {
 					t.Errorf("KindOf(%q) = %v, want %v", doc, got, c.want)
 				}
-				// Whatever KindOf says of a document, Valid must agree that
-				// the document is one value: that is the property the two ends
-				// sharing a whitespace rule buys.
 				if !Valid([]byte(doc)) {
 					t.Errorf("Valid(%q) = false, but KindOf says %v", doc, got)
 				}
 			}
 		}
 	}
-	// A byte above the whitespace set still ends the literal.
 	for _, doc := range []string{"null!", "nullx", "true?", "false~", "null null"} {
 		if got := KindOf([]byte(doc)); got != KindInvalid {
 			t.Errorf("KindOf(%q) = %v, want invalid", doc, got)

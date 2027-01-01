@@ -8,24 +8,18 @@ import (
 	"golang.org/x/sys/cpu"
 )
 
-// useFloatRun gates parseFloatRunNEON, the arm64 SIMD kernel for arrays of
-// decimal numbers, on the dot-product instruction its digit fold uses (UDOT,
-// ARMv8.2 DotProd — the gate useIntRun already uses, for the same reason).
-// A var rather than a const so the tests can drive the batch loops with the
-// kernel on and off.
+// useFloatRun gates parseFloatRunNEON on DotProd, for its UDOT. A var so that tests can
+// turn the kernel off.
 var useFloatRun = cpu.ARM64.HasASIMDDP
 
-// useFloatRunLong says the kernel converts numbers of up to 19 digits, with
-// Eisel-Lemire — the shape of a coordinate — which is what the points walk and
-// the fixed-array reader want (the shared readers read it under that name).
-// The arm64 kernel has one body and it does, so this is useFloatRun.
+// useFloatRunLong reports that the kernel converts numbers of up to 19 digits, which the
+// points walk and the fixed-array reader need.
 var useFloatRunLong = useFloatRun
 
-// parseFloatRunNEON parses a run of comma-separated decimal numbers of at
-// most 19 digits and no exponent from data[i:] into out, and returns how many
-// it wrote, where the scalar loop should resume, and whether the run ended at
-// the array's ']' (p is then that byte's index). Same contract as the amd64
-// kernel; see floatrun_arm64.s.
+// parseFloatRunNEON parses comma-separated decimal numbers of at most 19 digits and no
+// exponent from data[i:] into out. It returns how many it wrote, where the scalar loop
+// resumes, and whether the run ended at the array's ']', in which case p is that byte's
+// index. See floatrun_arm64.s.
 //
 //go:noescape
 func parseFloatRunNEON(data []byte, i int, out []float64) (n, p, closed int)
@@ -34,14 +28,13 @@ func parseFloatRun(data []byte, i int, out []float64) (n, p, closed int) {
 	return parseFloatRunNEON(data, i, out)
 }
 
-// parseFloatRunV is parseFloatRun: amd64 has a second body to go straight
-// to, arm64 only the one.
+// parseFloatRunV is parseFloatRun for a caller that has already checked useFloatRunLong.
 func parseFloatRunV(data []byte, i int, out []float64) (n, p, closed int) {
 	return parseFloatRunNEON(data, i, out)
 }
 
-// parseFloatPointsNEON converts a run of points — an array of fixed-size
-// numeric arrays, n numbers each — for DecodeFloat64Points. See the assembly.
+// parseFloatPointsNEON converts a run of points of n numbers each for
+// DecodeFloat64Points. See floatrun_arm64.s.
 //
 //go:noescape
 func parseFloatPointsNEON(data []byte, i int, out []float64, n int) (np, p, closed int)
@@ -50,25 +43,20 @@ func parseFloatPoints(data []byte, i int, out []float64, n int) (np, p, closed i
 	return parseFloatPointsNEON(data, i, out, n)
 }
 
-// useValidRun gates validNumberRunNEON, the flat walk as a check, which
-// SkipValueStrict hands an array of numbers; useValidPoints gates
-// validPointsRunNEON, the points walk as a check, which it hands a coordinate
-// ring. Both need only NEON; they are the conversion kernel's gate so that one
-// flag turns every walk on or off in the tests.
+// useValidRun and useValidPoints gate the validation walks. Those need only NEON, but
+// share the conversion kernel's gate so that one flag switches every walk.
 var useValidRun, useValidPoints = useFloatRun, useFloatRun
 
-// validNumberRunNEON passes over the run of plain decimal numbers from
-// data[i:] — an array's elements — converting nothing, and returns where the
-// scalar walk resumes, or closed = 1 with p at the array's ']'. See
+// validNumberRunNEON passes over the plain decimal numbers of an array from data[i:]. It
+// returns where the scalar walk resumes, or closed = 1 with p at the array's ']'. See
 // floatrun_arm64.s.
 //
 //go:noescape
 func validNumberRunNEON(data []byte, i int) (p, closed int)
 
-// validPointsRunNEON passes over a run of points — a coordinate ring's
-// elements, flat arrays of plain decimals — from the point at data[i],
-// converting nothing, and returns where the scalar walk resumes, or closed =
-// 1 with p at the ring's ']'. See floatrun_arm64.s.
+// validPointsRunNEON passes over the points of a coordinate ring, flat arrays of plain
+// decimals, from the point at data[i]. It returns where the scalar walk resumes, or
+// closed = 1 with p at the ring's ']'. See floatrun_arm64.s.
 //
 //go:noescape
 func validPointsRunNEON(data []byte, i int) (p, closed int)
@@ -81,32 +69,25 @@ func validPointsRun(data []byte, i int) (p, closed int) {
 	return validPointsRunNEON(data, i)
 }
 
-// floatRunTab is the kernel's tables, reached through one base register and
-// laid out so that the two lookups every short number makes are each one
-// scaled register-offset load:
+// floatRunTab holds the kernel's tables, laid out so that each lookup a short number
+// makes is one scaled register-offset load. L1 and L2 are a number's integer and fraction
+// digit counts.
 //
-//   - at qword 16*neg+L2 (L2 = 0..15), the short divisor ±10^L2, the sign
-//     taken from the '-' (qwords 0-31: the slots the (L1, L2) controls below
-//     leave free, L1 being at least 1);
-//   - at 16*(16*L1+L2), for a number of L1 integer and L2 fraction digits
-//     with L1+L2 <= 15, the TBL control that right-aligns its digits out of
-//     the sixteen bytes loaded at the first digit, skipping the '.', with
-//     zeros in front (0xff selects nothing, which TBL reads as zero);
-//   - from 4096, the long divisors: 10^k at qword 512+k and -10^k at qword
-//     544+k, exact for every k the kernel uses (k <= 19; the powers are exact
-//     through 10^22);
-//   - at qword 576+L2 (L2 = 0..19), the high word of the 128-bit significand
-//     of 10^-L2, and at qword 596+L2 eiselLemire64's biased binary exponent
-//     estimate for it less 2 (the "-= 1 ^ msb" and the "- 1" the assembly
-//     wants folded in, as in the amd64 table);
-//   - at qword 616+L2, the low word of the same significand, for the
-//     refinement eiselLemire64 makes when the high product is ambiguous;
-//   - at 32*(160+32*L1+L2), for 16 <= L1+L2 <= 19, two controls: the first
-//     right-aligns the number's last sixteen digits out of the two 16-byte
-//     loads at its first digit and ending at its last byte (a two-register
-//     TBL: an index of 16 or more selects the second load), and the second
-//     puts its first L1+L2-16 digits, one to three of them, right-aligned in
-//     lanes 1-3, where the top-digit UDOT (weights 0, 100, 10, 1) folds them.
+//   - qword 16*neg+L2, L2 <= 15: the short divisor ±10^L2. These 32 qwords are free
+//     because L1 is at least 1 in the controls below.
+//   - byte 16*(16*L1+L2), L1+L2 <= 15: the TBL control that right-aligns the digits
+//     of the 16 bytes at the first digit, dropping the '.', with zeros in front
+//     (0xff selects nothing, which TBL reads as zero).
+//   - qword 512+k and 544+k: the long divisors 10^k and -10^k, exact for every k
+//     used (k <= 19).
+//   - qword 576+L2, L2 <= 19: the high word of the 128-bit significand of 10^-L2.
+//   - qword 596+L2: eiselLemire64's biased binary exponent estimate for 10^-L2, less
+//     2, which folds in its "-= 1 ^ msb" and the assembly's "- 1".
+//   - qword 616+L2: the low word of the significand, for the refinement.
+//   - byte 32*(160+32*L1+L2), 16 <= L1+L2 <= 19: two controls. The first
+//     right-aligns the last 16 digits out of the loads at the first digit and ending
+//     at the last byte (an index of 16 or more selects the second). The second puts
+//     the first L1+L2-16 digits right-aligned in lanes 1-3, for the top-digit UDOT.
 var floatRunTab [25600]byte
 
 func init() {

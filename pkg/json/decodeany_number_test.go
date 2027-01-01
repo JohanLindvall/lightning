@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-// DecodeAnyNumber answers what encoding/json answers under UseNumber: every
-// number a json.Number holding its literal, containers and the rest as
-// DecodeAny already has them.
+// DecodeAnyNumber must match encoding/json under UseNumber.
 func TestDecodeAnyNumberMatchesUseNumber(t *testing.T) {
 	for _, doc := range []string{
 		`0.95`, `12345678901234567890`, `-0`, `1e21`,

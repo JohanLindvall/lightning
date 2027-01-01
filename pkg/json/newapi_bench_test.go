@@ -5,10 +5,8 @@ import (
 	"testing"
 )
 
-// Shape-parameterised benchmarks for the readers added on top of the walkers.
-// A single shape hides where the cost is: an integer's cost is a function of
-// its digit count, a string's of its length and whether it holds an escape,
-// KindOf's of which arm of its dispatch a value takes.
+// Benchmarks by shape: an integer's cost depends on its digit count, a string's on its length
+// and escapes, and KindOf's on the arm of its dispatch.
 
 var (
 	intSink    int64
@@ -151,9 +149,8 @@ func BenchmarkUnescapeCopyShapes(b *testing.B) {
 	}
 }
 
-// BenchmarkArrayEachIndexVsEach holds the indexed walker against the plain one
-// on the same document: the two are separate code, so this is what says the
-// index costs nothing.
+// BenchmarkArrayEachIndexVsEach compares the indexed walker with the plain one, which is
+// separate code.
 func BenchmarkArrayEachIndexVsEach(b *testing.B) {
 	doc := walkScalarArray(200)
 	n := 0
@@ -180,9 +177,7 @@ func BenchmarkArrayEachIndexVsEach(b *testing.B) {
 	walkSink = n
 }
 
-// BenchmarkArrayEachIndexShapes walks the indexed form over the element kinds
-// whose skip differs — a bare number, a string, an object — so that a change
-// to its dispatch is measured on each rather than on one.
+// BenchmarkArrayEachIndexShapes covers the element kinds whose skips differ.
 func BenchmarkArrayEachIndexShapes(b *testing.B) {
 	n := 0
 	fn := func(_ int, v []byte) error { n += len(v); return nil }
@@ -207,8 +202,7 @@ func BenchmarkArrayEachIndexShapes(b *testing.B) {
 	walkSink = n
 }
 
-// BenchmarkErrStop measures the early exit: a walk that stops at the first
-// element against one that runs to the end.
+// BenchmarkErrStop compares a walk stopped at the first element with a full one.
 func BenchmarkErrStop(b *testing.B) {
 	doc := walkScalarArray(200)
 	var first []byte

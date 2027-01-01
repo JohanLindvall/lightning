@@ -7,9 +7,8 @@ import (
 	"testing"
 )
 
-// TestAssemblyStaysInBounds runs every amd64 scanner body over buffers flush
-// against a guard page at their end and at their start, at every length up to
-// 300, clean (so each scan runs to the end) and with a match in the last byte.
+// TestAssemblyStaysInBounds runs every amd64 scanner body over buffers flush against a guard
+// page at either end, without a match and with one in the last byte.
 func TestAssemblyStaysInBounds(t *testing.T) {
 	page := guardedPage(t)
 	savedS, savedA := useStructural512, useAVX2
@@ -55,28 +54,22 @@ func TestAssemblyStaysInBounds(t *testing.T) {
 							_ = indexStructuralAVX2(b, i)
 						}
 					}
-					if savedA {
-						_ = indexStructural(b)
-					}
+					_ = indexStructural(b)
 				}
-				if bd.avx2 && savedC {
-					useCountAVX2 = true
-					for _, i := range []int{0, n / 2, n} {
-						_, _ = countBeforeClose(b, i, ',')
-					}
-					useCountAVX2 = savedC
+				useCountAVX2 = bd.avx2 && savedC
+				for _, i := range []int{0, n / 2, n} {
+					_, _ = countBeforeClose(b, i, ',')
 				}
-				// The container skip over an unterminated container, so every
-				// body scans to the end: the AVX2 tail reads the last 64 bytes,
-				// the AVX-512 one a masked load, and neither may read past the
-				// end or (for the overlapping block) before the buffer's start.
-				if savedB && n >= 2 {
+				useCountAVX2 = savedC
+				// An unterminated container, so every body scans to the end. The AVX2 tail's
+				// overlapping block must not start before the buffer either.
+				if n >= 2 {
 					for k := range b {
 						b[k] = 'a'
 					}
 					b[0] = '['
-					for _, v := range []struct{ blocks, b512 bool }{{true, false}, {true, true}} {
-						if v.b512 && !savedB512 {
+					for _, v := range []struct{ blocks, b512 bool }{{false, false}, {true, false}, {true, true}} {
+						if v.blocks && !savedB || v.b512 && !savedB512 {
 							continue
 						}
 						useSkipBlocks, useSkipBlocks512 = v.blocks, v.b512
@@ -94,13 +87,9 @@ func TestAssemblyStaysInBounds(t *testing.T) {
 	}
 }
 
-// TestNumberKernelsStayInBounds runs the integer- and float-array kernels —
-// every float body, both points walks and both validation walks, flat and
-// ring — over arrays flush against a guard page at their end (unterminated,
-// so each walk runs until its window check stops it) and at their start, from
-// every start position within reach of the end. The kernels read whole windows
-// of 64 to 96 bytes and load sixteen or 32 bytes at any lane of one, so each
-// is a claim that the window check covers the farthest byte its body touches.
+// TestNumberKernelsStayInBounds runs the number kernels over unterminated arrays flush
+// against a guard page at either end, from every start within reach of the end. Each walk
+// runs until its window check stops it, which must cover the farthest byte the body loads.
 func TestNumberKernelsStayInBounds(t *testing.T) {
 	page := guardedPage(t)
 	defer restoreKernels()
@@ -110,16 +99,13 @@ func TestNumberKernelsStayInBounds(t *testing.T) {
 		"-65.613616999999977,43.420273000000009,1234567890.123456789,",
 		"[-65.613616999999977,43.420273000000009],[1.5, 2],",
 		"[1.5,-2.25]" + strings.Repeat(" ", 70) + ",", // a separator windows away
-		// A number late in its window behind whitespace, and one that closes
-		// the array: the elements the 80-byte bound exists for — a sixteen-byte
-		// load at a first digit near lane 63 — and a long number whose loads
-		// end at its delimiter near lane 63.
+		// What the 80-byte bound is for: a sixteen-byte load at a first digit near lane 63.
+		// Also an element closing the array, and a long number ending near lane 63.
 		"1.5," + strings.Repeat(" ", 45) + "-2.25," + strings.Repeat("\n", 57) + "3]",
 		strings.Repeat(" ", 58) + "12345678.9012345,",
 		strings.Repeat(" ", 44) + "-12345678.90123456789,",
 		"[" + strings.Repeat(" ", 40) + "-65.613616999999977, 43.420273000000009]" + strings.Repeat(" ", 20) + ",",
-		// The same for a point: a short number starting late in the point's
-		// window, whose sixteen-byte load is what needs 80 bytes.
+		// The same for a short number starting late in a point's window.
 		"[" + strings.Repeat(" ", 50) + "1.5,2],",
 		"[1.5," + strings.Repeat(" ", 48) + "-2.25],",
 	}
@@ -156,6 +142,47 @@ func TestNumberKernelsStayInBounds(t *testing.T) {
 						_, _, _ = parseFloatPoints(b, i, floats, 3)
 					}
 					restoreKernels()
+				}
+			}
+		}
+	}
+}
+
+// TestIndexShortInputs checks short inputs, for which the scanners load bytes outside b, at
+// every distance from a page's end and between bytes that would match.
+func TestIndexShortInputs(t *testing.T) {
+	avx2 := useAVX2
+	defer func() { useAVX2 = avx2 }()
+	page := guardedPage(t)
+	for k := range page {
+		page[k] = '"'
+	}
+	for _, useAVX2 = range []bool{false, avx2} {
+		for n := 0; n <= 70; n++ {
+			for off := len(page) - n - 20; off+n <= len(page); off++ {
+				b := page[off : off+n]
+				for pos := -1; pos < n; pos++ {
+					for k := range b {
+						b[k] = 'a'
+					}
+					want := n
+					if pos >= 0 {
+						b[pos], want = '\\', pos
+					}
+					for name, got := range map[string]int{
+						"quote":    indexQuoteOrBackslashSSE2(b, 0),
+						"quoteAt":  indexQuoteOrBackslashSSE2(page[:off+n], off) - off,
+						"escape":   indexEscapeSSE2(b),
+						"nonASCII": indexEscapeNonASCIISSE2(b),
+					} {
+						if got != want {
+							t.Fatalf("avx2=%v %s(len %d, %d from page end, match %d) = %d",
+								useAVX2, name, n, len(page)-off-n, pos, got)
+						}
+					}
+				}
+				for k := range b {
+					b[k] = '"'
 				}
 			}
 		}

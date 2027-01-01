@@ -8,9 +8,8 @@ import (
 	ljson "github.com/JohanLindvall/lightning/pkg/json"
 )
 
-// The corpus is shared with the decoder benchmarks. Downloaded fixtures may be
-// absent in a fresh checkout; the self-contained shape benchmarks live in
-// pkg/json and do not depend on these files.
+// BenchmarkValidCorpus shares the decoder benchmarks' corpus, some of which must be
+// downloaded. The self-contained benchmarks are in pkg/json.
 func BenchmarkValidCorpus(b *testing.B) {
 	for _, name := range []string{
 		"cloudflare", "citm_catalog", "synthea_fhir", "twitter_status",

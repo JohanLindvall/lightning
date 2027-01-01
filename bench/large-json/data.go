@@ -1,20 +1,11 @@
 package bench
 
-// Benchmark is the root of the large-json benchmark: the San Francisco "citylots"
-// GeoJSON FeatureCollection (~10k parcel polygons, ~8 MB), decoded from
-// data.json. The dominant cost is the deeply nested coordinate arrays
-// ([][][]float64) — thousands of float pairs per document — so this case
-// stresses slice growth and float parsing at scale, unlike the small
-// object-heavy records in the other cases.
+// Benchmark is the San Francisco "citylots" GeoJSON FeatureCollection, dominated by
+// deeply nested coordinate arrays.
 //
-// Every nested type is an anonymous struct so that only Benchmark carries a generated
-// UnmarshalJSON; that keeps the `type benchmarkStd Benchmark` baseline used by the stdlib
-// and sonic benchmarks purely reflection-based.
-//
-// The property strings carry the "nocopy" option so they alias the input buffer
-// instead of being copied out — the input is retained for the lifetime of the
-// benchmark, so this is safe and removes the nine per-feature string allocations
-// (the bulk of this case's allocs).
+// Every nested type is anonymous so that only Benchmark carries a generated
+// UnmarshalJSON, which keeps the `type benchmarkStd Benchmark` baselines purely
+// reflection-based. The nocopy strings alias the input, which the benchmark retains.
 type Benchmark struct {
 	Type     string `json:"type,nocopy"`
 	Features []struct {
