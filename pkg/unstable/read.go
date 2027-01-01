@@ -1,8 +1,9 @@
 package unstable
 
 import (
-	"strconv"
+	"strings"
 	"time"
+	"unsafe"
 )
 
 // ReadKey reads a JSON object key (a quoted string) at data[i] without
@@ -40,25 +41,7 @@ func ReadKey(data []byte, i int) (string, int, error) {
 // \uXXXX decoder normalizes: an unpaired surrogate escape becomes U+FFFD,
 // matching encoding/json, since there is no other way to encode it.
 func ReadStringOrNull(data []byte, i int) (string, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return "", i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return "", end, err
-	}
-	if data[i] != '"' {
-		return "", i, ErrInvalidJSON
-	}
-	i++
-	e := indexCloseOrEscapeAt(data, i)
-	if uint(e) >= uint(len(data)) {
-		return "", len(data), ErrTruncated
-	}
-	if data[e] == '\\' {
-		return decodeStringEscaped(data, i, e)
-	}
-	return string(data[i:e]), e + 1, nil
+	return readString[copied](data, i)
 }
 
 // ReadStringNoCopyOrNull is like ReadStringOrNull but, for strings without
@@ -67,25 +50,7 @@ func ReadStringOrNull(data []byte, i int) (string, int, error) {
 // containing escapes still allocate, since they cannot be represented as a
 // slice of the input.
 func ReadStringNoCopyOrNull(data []byte, i int) (string, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return "", i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return "", end, err
-	}
-	if data[i] != '"' {
-		return "", i, ErrInvalidJSON
-	}
-	i++
-	e := indexCloseOrEscapeAt(data, i)
-	if uint(e) >= uint(len(data)) {
-		return "", len(data), ErrTruncated
-	}
-	if data[e] == '\\' {
-		return decodeStringEscaped(data, i, e)
-	}
-	return unsafeStr(data[i:e]), e + 1, nil
+	return readString[aliased](data, i)
 }
 
 // ReadStringDestructiveOrNull is ReadStringNoCopyOrNull but, for a string that
@@ -100,6 +65,20 @@ func ReadStringNoCopyOrNull(data []byte, i int) (string, int, error) {
 // for callers that own the buffer and discard it after decoding. Escape-free strings
 // alias the input unchanged, exactly like the nocopy reader.
 func ReadStringDestructiveOrNull(data []byte, i int) (string, int, error) {
+	return readString[inPlace](data, i)
+}
+
+// copied, aliased and inPlace select what readString does with the string's bytes.
+// They are told apart by size, which the compiler folds, so each gets a body of its
+// own without a test.
+type (
+	copied  [0]byte
+	aliased [1]byte
+	inPlace [2]byte
+)
+
+func readString[M copied | aliased | inPlace](data []byte, i int) (string, int, error) {
+	var mode M
 	if uint(i) >= uint(len(data)) {
 		return "", i, ErrTruncated
 	}
@@ -116,20 +95,39 @@ func ReadStringDestructiveOrNull(data []byte, i int) (string, int, error) {
 		return "", len(data), ErrTruncated
 	}
 	if data[e] == '\\' {
-		// Decode into data starting at the body offset i: buf aliases data[i:] with
-		// length 0 and cap to the document end, so decodeEscaped's appends write
-		// through into data. The write cursor trails the read cursor (unescaping only
-		// shrinks), so it never clobbers a byte not yet consumed, and cap is large
-		// enough that append never reallocates away from data.
-		buf := data[i:i:len(data)]
-		return decodeEscaped(buf, data, i, e, true)
+		if unsafe.Sizeof(mode) == unsafe.Sizeof(inPlace{}) {
+			// Decode into data starting at the body offset i: buf aliases data[i:] with
+			// length 0 and cap to the document end, so decodeEscaped's appends write
+			// through into data. The write cursor trails the read cursor (unescaping only
+			// shrinks), so it never clobbers a byte not yet consumed, and cap is large
+			// enough that append never reallocates away from data.
+			return decodeEscaped(data[i:i:len(data)], data, i, e, true)
+		}
+		return decodeStringEscaped(data, i, e)
+	}
+	if unsafe.Sizeof(mode) == unsafe.Sizeof(copied{}) {
+		return string(data[i:e]), e + 1, nil
 	}
 	return unsafeStr(data[i:e]), e + 1, nil
 }
 
-// ReadInt64OrNull reads a JSON integer (or null) at data[i]. Fractional and
-// exponent parts are tolerated and truncated toward zero.
+// ReadInt64OrNull reads a JSON integer (or null, as 0) at data[i]. Fractional
+// and exponent parts are tolerated and truncated toward zero; a magnitude past
+// 64 bits wraps.
 func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
+	return readInteger[int64](data, i)
+}
+
+// ReadUint64OrNull is ReadInt64OrNull for an unsigned integer: a '-' is
+// ErrBadNumber.
+func ReadUint64OrNull(data []byte, i int) (uint64, int, error) {
+	return readInteger[uint64](data, i)
+}
+
+// readInteger is generic so that each signedness gets a body of its own, with the
+// sign test settled at compile time: as a parameter it costs the signed reader
+// 5-16%, and one reader wrapping the other costs a call.
+func readInteger[T int64 | uint64](data []byte, i int) (T, int, error) {
 	if uint(i) >= uint(len(data)) {
 		return 0, i, ErrTruncated
 	}
@@ -138,7 +136,7 @@ func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 		return 0, end, err
 	}
 	neg := false
-	if data[i] == '-' {
+	if signed := ^T(0) < 0; signed && data[i] == '-' {
 		neg = true
 		i++
 		if uint(i) >= uint(len(data)) {
@@ -148,7 +146,7 @@ func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 	if data[i]-'0' > 9 { // unsigned: a byte below '0' wraps high, so one compare
 		return 0, i, ErrBadNumber
 	}
-	var n int64
+	var n T
 	// The digit run, per architecture (readerWordFold): a word at a time
 	// through digitRun where an issue-bound core wants the fewest
 	// instructions, and a byte at a time where the cursor's data chain is
@@ -158,8 +156,7 @@ func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 	// (its failing attempt on the 1-3 digit ints that dominate).
 	if readerWordFold {
 		v, end := digitRun(data, i)
-		n = int64(v)
-		i = end
+		n, i = T(v), end
 	} else {
 		// Eight digits are the exception to the byte loop: a run that long
 		// (an id, a timestamp) is taken in one step — one word tested
@@ -173,7 +170,7 @@ func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 		// −3.0%, a 1-7-digit int ~0.2 ns more (instruments +1.6%).
 		if j := i + 7; uint(j) < uint(len(data)) && data[j]-'0' <= 9 {
 			if d := load64(data, i) ^ swarZero; ((d+swarSix)|d)&swarNib == 0 {
-				n = int64(parse8Digits(d))
+				n = T(parse8Digits(d))
 				i += 8
 			}
 		}
@@ -188,113 +185,19 @@ func ReadInt64OrNull(data []byte, i int) (int64, int, error) {
 			// n*10 + d lowers as (n*2)*5 and then a third LEA for the add.
 			// One instruction and one cycle of the loop-carried chain per
 			// digit, on the accumulation an annotated citm profile puts 240
-			// of ReadInt64OrNull's 340 ms on.
+			// of this function's 340 ms on.
 			n *= 5
-			n = int64(d) + n<<1
+			n = T(d) + n<<1
 			i++
 		}
 	}
 	if uint(i) < uint(len(data)) && (data[i] == '.' || data[i] == 'e' || data[i] == 'E') {
-		for uint(i) < uint(len(data)) {
-			c := data[i]
-			if (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
-				i++
-				continue
-			}
-			break
-		}
+		i, _ = SkipNumber(data, i)
 	}
 	if neg {
 		n = -n
 	}
 	return n, i, nil
-}
-
-// ReadUint64OrNull reads a JSON unsigned integer (or null) at data[i].
-func ReadUint64OrNull(data []byte, i int) (uint64, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return 0, i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return 0, end, err
-	}
-	if data[i]-'0' > 9 { // unsigned: a byte below '0' wraps high, so one compare
-		return 0, i, ErrBadNumber
-	}
-	var n uint64
-	// The digit run, per architecture (readerWordFold): a word at a time
-	// through digitRun where an issue-bound core wants the fewest
-	// instructions, and a byte at a time where the cursor's data chain is
-	// what the next member waits on — there the loop's exit branch is
-	// predicted, so the cursor costs nothing, and a four-digit SWAR step in
-	// front of it measured MORE instructions on every int-bearing case
-	// (its failing attempt on the 1-3 digit ints that dominate).
-	if readerWordFold {
-		v, end := digitRun(data, i)
-		n = uint64(v)
-		i = end
-	} else {
-		// An eight-digit run in one step; see ReadInt64OrNull.
-		if j := i + 7; uint(j) < uint(len(data)) && data[j]-'0' <= 9 {
-			if d := load64(data, i) ^ swarZero; ((d+swarSix)|d)&swarNib == 0 {
-				n = parse8Digits(d)
-				i += 8
-			}
-		}
-		for uint(i) < uint(len(data)) {
-			d := data[i] - '0'
-			if d > 9 {
-				break
-			}
-			n *= 5 // two LEAs, not three; see ReadInt64OrNull
-			n = uint64(d) + n<<1
-			i++
-		}
-	}
-	if uint(i) < uint(len(data)) && (data[i] == '.' || data[i] == 'e' || data[i] == 'E') {
-		for uint(i) < uint(len(data)) {
-			c := data[i]
-			if (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
-				i++
-				continue
-			}
-			break
-		}
-	}
-	return n, i, nil
-}
-
-// scanNumberToken measures the JSON number token at data[i] and reports whether
-// this library's own number decoder would accept it, returning the index just
-// past the token. It mirrors ReadFloat64OrNull byte for byte — scanFloat, then
-// strconv for the tokens scanFloat declines to resolve — and discards only the
-// value.
-//
-// Written out rather than shared with ReadFloat64OrNull on purpose: that reader
-// is the hot float path (see AGENTS.md's float tiers) and is left byte-identical,
-// the same reason any.go inlines this fallback at its own call site instead of
-// routing through it. The mirror is not left to inspection — the accept sets are
-// compared over a generated corpus by TestReadNumberAcceptSetMatchesFloat64.
-//
-// It is deliberately not SkipNumber, whose span is a strict superset of the
-// grammar: SkipNumber consumes any run of [0-9.eE+-], so it happily measured
-// "1.2.3", "--1" and "1e" as tokens.
-func scanNumberToken(data []byte, i int) (int, error) {
-	_, end, fast, ok := scanFloat(data, i)
-	if !ok {
-		return end, ErrBadNumber
-	}
-	if fast {
-		return end, nil
-	}
-	// scanFloat extracted a well-formed token but declined to resolve it (>19
-	// significant digits, ambiguous rounding, or an exponent outside the table);
-	// strconv decides, and rejects an overflowing magnitude such as 1e309.
-	if _, perr := strconv.ParseFloat(unsafeStr(data[i:end]), 64); perr != nil {
-		return end, ErrBadNumber
-	}
-	return end, nil
 }
 
 // ReadNumberOrNull reads a JSON number (or null) at data[i] and returns its raw
@@ -317,63 +220,19 @@ func scanNumberToken(data []byte, i int) (int, error) {
 // whose magnitude overflows float64 ("1e309") is rejected though its digits are
 // well-formed.
 func ReadNumberOrNull(data []byte, i int) (string, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return "", i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return "", end, err
-	}
-	end, err := scanNumberToken(data, i)
-	if err != nil {
-		return "", end, err
-	}
-	return string(data[i:end]), end, nil
+	s, end, err := ReadNumberNoCopyOrNull(data, i)
+	return strings.Clone(s), end, err
 }
 
 // ReadNumberNoCopyOrNull is ReadNumberOrNull but returns a string that aliases
 // data instead of copying it, so the caller must keep data unchanged while the
 // result is in use.
 func ReadNumberNoCopyOrNull(data []byte, i int) (string, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return "", i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return "", end, err
-	}
-	end, err := scanNumberToken(data, i)
-	if err != nil {
+	_, end, err := ReadFloat64OrNull(data, i)
+	if err != nil || data[i] == 'n' {
 		return "", end, err
 	}
 	return unsafeStr(data[i:end]), end, nil
-}
-
-// ReadFloat64OrNull reads a JSON number (or null) at data[i] as a float64.
-func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
-	if uint(i) >= uint(len(data)) {
-		return 0, i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		return 0, end, err
-	}
-	f, end, fast, ok := scanFloat(data, i)
-	if !ok {
-		return 0, end, ErrBadNumber
-	}
-	if fast {
-		return f, end, nil
-	}
-	// scanFloat already tried Eisel–Lemire on the extracted mantissa/exp10; reaching
-	// here means it declined (e.g. >19 significant digits, ambiguous rounding,
-	// subnormal/overflow, or exponent outside the table), so defer to strconv.
-	// unsafeStr avoids copying the token; ParseFloat does not retain it.
-	f, perr := strconv.ParseFloat(unsafeStr(data[i:end]), 64)
-	if perr != nil {
-		return 0, end, ErrBadNumber
-	}
-	return f, end, nil
 }
 
 // ReadBoolOrNull reads a JSON boolean (or null) at data[i]. The literals are

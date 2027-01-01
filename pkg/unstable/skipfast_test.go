@@ -11,9 +11,9 @@ import (
 func refSkip(data []byte, i int) (int, error) {
 	switch data[i] {
 	case '{':
-		return skipObject(data, i)
+		return skipContainer(data, i)
 	case '[':
-		return skipArray(data, i)
+		return skipContainer(data, i)
 	}
 	panic("refSkip: not a container")
 }
@@ -124,7 +124,7 @@ func TestSkipContainerFastMatches(t *testing.T) {
 				}
 			}
 			// SkipValue is now the production dispatch; it must agree with the
-			// pre-existing skipObject/skipArray oracle on every valid value.
+			// pre-existing skipContainer oracle on every valid value.
 			dgot, derr := SkipValue(data, 0)
 			if dgot != want || (werr == nil) != (derr == nil) {
 				t.Fatalf("iter %d pad %d: SkipValue=(%d,%v) ref=(%d,%v)\ndoc=%s",
@@ -335,16 +335,16 @@ func BenchmarkSkipContainer(b *testing.B) {
 	}
 	for _, s := range shapes {
 		s := s
-		// current: the pre-existing path directly (skipObject/skipArray), the A/B
+		// current: the pre-existing path directly (skipContainer), the A/B
 		// baseline. dispatch: SkipValue, which now routes through skipContainerFast.
 		b.Run(s.name+"/current", func(b *testing.B) {
 			b.SetBytes(int64(len(s.data)))
 			for i := 0; i < b.N; i++ {
 				var err error
 				if s.open == '{' {
-					_, err = skipObject(s.data, 0)
+					_, err = skipContainer(s.data, 0)
 				} else {
-					_, err = skipArray(s.data, 0)
+					_, err = skipContainer(s.data, 0)
 				}
 				if err != nil {
 					b.Fatal(err)

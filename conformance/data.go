@@ -332,7 +332,7 @@ type CompactShared struct {
 // and both reach the same CompactShared, so the pair pins the two halves of the
 // directive at once: the elision itself, and the fact that the compact and plain
 // decoders for a shared type stay distinct (memo keys carry g.prefix +
-// g.cmark()). It is declared FIRST, like LaxSharedDestructive above, so a memo
+// g.csuf()). It is declared FIRST, like LaxSharedDestructive above, so a memo
 // key that lost that distinction would generate the compact variant first and
 // hand it to the plain root.
 //

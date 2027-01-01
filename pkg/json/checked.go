@@ -113,11 +113,7 @@ func SetChecked(in, out, rawVal []byte, keys []string) ([]byte, error) {
 	if !Valid(in) || !Valid(rawVal) {
 		return nil, ErrInvalidJSON
 	}
-	res := Set(in, out, rawVal, keys)
-	if !Valid(res) {
-		return nil, ErrInvalidJSON
-	}
-	return res, nil
+	return validated(Set(in, out, rawVal, keys))
 }
 
 // SetManyChecked is SetMany with its arguments and result validated. It returns
@@ -136,11 +132,7 @@ func SetManyChecked(in, out []byte, rawVal [][]byte, keys []string) ([]byte, err
 	if !allValid(in, rawVal) {
 		return nil, ErrInvalidJSON
 	}
-	res := SetMany(in, out, rawVal, keys)
-	if !Valid(res) {
-		return nil, ErrInvalidJSON
-	}
-	return res, nil
+	return validated(SetMany(in, out, rawVal, keys))
 }
 
 // SetPathsChecked is SetPaths with its arguments and result validated. It returns
@@ -162,11 +154,7 @@ func SetPathsChecked(in, out []byte, rawVal [][]byte, paths [][]string) ([]byte,
 	if !allValid(in, rawVal) {
 		return nil, ErrInvalidJSON
 	}
-	res := SetPaths(in, out, rawVal, paths)
-	if !Valid(res) {
-		return nil, ErrInvalidJSON
-	}
-	return res, nil
+	return validated(SetPaths(in, out, rawVal, paths))
 }
 
 // StripDefaultsChecked is StripDefaults with its input and result validated,
@@ -194,6 +182,11 @@ func StripDefaultsChecked(input, output []byte, defaults, keep [][]byte, ws Whit
 	if unstable.SkipWS(res, 0) == len(res) {
 		return res[:0], nil
 	}
+	return validated(res)
+}
+
+// validated returns res if it is valid JSON.
+func validated(res []byte) ([]byte, error) {
 	if !Valid(res) {
 		return nil, ErrInvalidJSON
 	}

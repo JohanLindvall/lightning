@@ -9,10 +9,10 @@ Use this map to find the implementation and its tests.
 - `main.go` — the generator (`package main`): reads struct definitions (plus
   same-package sibling files), emits `*_unmarshal.go`. `field`/`sliceDecoder`/
   `mapDecoder` build decoders; `slicePresize` decides presizing. Per-type
-  `//lightning:` directives are parsed by `hasDirective` (whitespace-insensitive:
-  `//lightning:compact` ≡ `// lightning: compact`) into `compactTypes`/
-  `nocopyTypes`/`destructiveTypes`/`arenaTypes`/`strictTypes`, which the per-root
-  loop turns into `g.compact`/`g.nocopy`/`g.destructive`/`g.arena`/`g.strict`:
+  `//lightning:` directives are parsed by `directiveIn` (whitespace-insensitive:
+  `//lightning:compact` ≡ `// lightning: compact`) into `g.directives`, which the
+  per-root loop turns into `g.compact`/`g.nocopy`/`g.destructive`/`g.arena`/
+  `g.strict`/`g.emptySlice`:
   - `compact` — elide inter-token whitespace skips (`g.skipWS`).
   - `nocopy` — a slice/map root aliases its keys/elements into the input.
   - `destructive` — the type's nocopy strings unescape in place, into the input
@@ -24,7 +24,7 @@ Use this map to find the implementation and its tests.
     backing arrays. `batchSliceDecoder` wraps batched readers only in this mode.
   - `root` — asks for a method and nothing else.
 
-  `g.cmark`/`g.csuf` keep variants apart in memo keys and function names
+  `g.csuf` keeps variants apart in memo keys and function names
   (`Compact`/`Destructive`/`Arena`/`Strict`/`EmptySlice` suffixes); nocopy variants differ by
   the `nocopy` decoder param / `NoCopy` suffix.
 - `generator_test.go` — generator tests; `TestGenerate` is the generate-then-compile
@@ -42,10 +42,10 @@ Use this map to find the implementation and its tests.
   exported for `pkg/json`; nearly all performance work happens here.
   - Readers: `read.go` (`Read*`), `parseint.go`, `digitrun.go`,
     `digits_{amd64,other}.go` (`readerWordFold`), `numbyte_{table,cmp}.go`
-    (`isNumberByte`), `numeric.go` (`scanFloat`, `scanFloatSlow`, Eisel-Lemire;
+    (`isNumberByte`), `numeric.go` (`ReadFloat64OrNull`, `readFloatSlow`, Eisel-Lemire;
     `powers_table.go` is generated), `string.go` (unescaping, `Unwrap`), `escbuf.go`
-    (pooled escaped-string chunk), `date.go`/`time.go`, `any.go` (dynamic
-    `DecodeValue`), `valid.go` (`SkipValueStrict`).
+    (pooled escaped-string chunk), `date.go`/`time.go`, `any.go`, `anyfield.go` and `anystate.go`
+    (dynamic `DecodeValue`), `valid.go` (`SkipValueStrict`).
   - Arrays: `batch.go` (batched scalar-array readers), `points.go`
     (`DecodeFloat64Points`), `count.go` + `count_{amd64,arm64}.s`/`count_other.go`
     (presize `countKernel`), `grow.go`, `arena.go`.

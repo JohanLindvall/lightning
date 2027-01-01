@@ -29,7 +29,7 @@ func nestedObjectDoc(depth int) []byte {
 // [0,[[[…]]]] nested exactly depth levels. The leading scalar element is
 // load-bearing — SkipValue's fast-path probe only routes an array to the
 // iterative SIMD scan when its first element is '{', '[' or '"', so a leading 0
-// forces the recursive scalar skipArray on every machine.
+// forces the recursive scalar skipContainer on every machine.
 func nestedScalarFirstArrayDoc(depth int) []byte {
 	n := depth - 1
 	return []byte("[0," + strings.Repeat("[", n) + "1" + strings.Repeat("]", n) + "]")
@@ -37,7 +37,7 @@ func nestedScalarFirstArrayDoc(depth int) []byte {
 
 // TestSkipDepthBound checks that the scalar container skip refuses to descend
 // past MaxDepth instead of recursing until the goroutine stack dies. Before the
-// bound, skipObject/skipArray recursed unconditionally: a 20 MB document of the
+// bound, skipContainer recursed unconditionally: a 20 MB document of the
 // nestedScalarFirstArrayDoc shape reached "goroutine stack exceeds
 // 1000000000-byte limit / fatal error: stack overflow" and killed the process
 // from json.Get. The test deliberately probes at MaxDepth+1 rather than at the
@@ -64,13 +64,13 @@ func TestSkipDepthBound(t *testing.T) {
 	// there) SkipValue itself lands here, which the second half asserts.
 	t.Run("object/scalarPath", func(t *testing.T) {
 		doc := nestedObjectDoc(MaxDepth)
-		end, err := skipObject(doc, 0)
+		end, err := skipContainer(doc, 0)
 		if err != nil || end != len(doc) {
-			t.Fatalf("at MaxDepth: skipObject = (%d, %v), want (%d, nil)", end, err, len(doc))
+			t.Fatalf("at MaxDepth: skipContainer = (%d, %v), want (%d, nil)", end, err, len(doc))
 		}
 		doc = nestedObjectDoc(MaxDepth + 1)
-		if _, err := skipObject(doc, 0); !errors.Is(err, ErrMaxDepth) {
-			t.Fatalf("at MaxDepth+1: skipObject err = %v, want ErrMaxDepth", err)
+		if _, err := skipContainer(doc, 0); !errors.Is(err, ErrMaxDepth) {
+			t.Fatalf("at MaxDepth+1: skipContainer err = %v, want ErrMaxDepth", err)
 		}
 		if !fastSkipAvail {
 			if _, err := SkipValue(doc, 0); !errors.Is(err, ErrMaxDepth) {
@@ -83,12 +83,12 @@ func TestSkipDepthBound(t *testing.T) {
 	// check on the other half of the mutual recursion.
 	t.Run("array/scalarPath", func(t *testing.T) {
 		ok := []byte(strings.Repeat("[", MaxDepth) + "1" + strings.Repeat("]", MaxDepth))
-		if end, err := skipArray(ok, 0); err != nil || end != len(ok) {
-			t.Fatalf("at MaxDepth: skipArray = (%d, %v), want (%d, nil)", end, err, len(ok))
+		if end, err := skipContainer(ok, 0); err != nil || end != len(ok) {
+			t.Fatalf("at MaxDepth: skipContainer = (%d, %v), want (%d, nil)", end, err, len(ok))
 		}
 		deep := []byte(strings.Repeat("[", MaxDepth+1) + "1" + strings.Repeat("]", MaxDepth+1))
-		if _, err := skipArray(deep, 0); !errors.Is(err, ErrMaxDepth) {
-			t.Fatalf("at MaxDepth+1: skipArray err = %v, want ErrMaxDepth", err)
+		if _, err := skipContainer(deep, 0); !errors.Is(err, ErrMaxDepth) {
+			t.Fatalf("at MaxDepth+1: skipContainer err = %v, want ErrMaxDepth", err)
 		}
 	})
 

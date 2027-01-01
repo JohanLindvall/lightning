@@ -1,6 +1,9 @@
 package unstable
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestCountArrayElements covers the SkipValue-based element counter: nested
 // arrays, strings with structural bytes inside, objects, whitespace, and the
@@ -72,3 +75,22 @@ func TestCountArrayObjects(t *testing.T) {
 // free input it must agree with DecodeValue (objects, arrays, and nesting), and
 // it still tolerates leading whitespace at the value itself (only inter-token
 // whitespace is assumed absent).
+
+// Past the sample the count is an estimate, which must come out at the true
+// count or a little over for uniform elements: one short makes the decoder grow
+// the slice it just presized. Elements that are arrays themselves hold the ']'
+// the estimate takes for the end of a flat array.
+func TestCountArrayElementsEstimate(t *testing.T) {
+	for _, elem := range []string{`"abc"`, `{"a":1}`, `[1,2]`, `[[1],[2]]`, `["]"]`, `[]`} {
+		for _, n := range []int{65, 100, 1000, 5000} {
+			for _, sep := range []string{",", " ,\n  "} {
+				doc := "[" + strings.Repeat(elem+sep, n-1) + elem + "]"
+				// What follows the array must not count towards it.
+				got := CountArrayElements([]byte(doc+`,"next":[[1],[2],[3]]}`), 0)
+				if got < n || got > n+n/4+2 {
+					t.Errorf("%d x %s (sep %q): estimate %d", n, elem, sep, got)
+				}
+			}
+		}
+	}
+}

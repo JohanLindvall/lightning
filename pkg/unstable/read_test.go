@@ -286,7 +286,7 @@ func TestReadFloat64OrNull(t *testing.T) {
 	}
 }
 
-// scanFloat's fast path is exercised indirectly above, but verify it agrees with
+// ReadFloat64OrNull's fast path is exercised indirectly above, but verify it agrees with
 // the slow path and correctly declines out-of-range tokens. A token is "taken"
 // on the fast path when fast=true and the whole input was consumed.
 // --- ReadBoolOrNull --------------------------------------------------------

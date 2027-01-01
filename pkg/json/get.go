@@ -41,14 +41,7 @@ func GetManyCompact(data []byte, keys []string, out [][]byte) ([][]byte, error) 
 }
 
 func getMany(data []byte, keys []string, out [][]byte, compact bool) ([][]byte, error) {
-	// One sized allocation (or a cleared reuse) instead of growing a nil out
-	// by repeated append.
-	if cap(out) < len(keys) {
-		out = make([][]byte, len(keys))
-	} else {
-		out = out[:len(keys)]
-		clear(out)
-	}
+	out = resetValues(out, len(keys))
 	i := unstable.SkipWS(data, 0)
 	if uint(i) >= uint(len(data)) {
 		return out, unstable.ErrTruncated
@@ -75,7 +68,7 @@ func getMany(data []byte, keys []string, out [][]byte, compact bool) ([][]byte, 
 		// scan inlines into it, so the block is expanded at each site.
 		var key string
 		var ni int
-		if uint(i) >= uint(len(data)) || data[i] != '"' {
+		if data[i] != '"' {
 			return out, unstable.ErrInvalidJSON
 		}
 		ks := i + 1
@@ -152,6 +145,16 @@ func getMany(data []byte, keys []string, out [][]byte, compact bool) ([][]byte, 
 	}
 }
 
+// resetValues returns out with n nil slots, reusing its backing when it can.
+func resetValues(out [][]byte, n int) [][]byte {
+	if cap(out) < n {
+		return make([][]byte, n)
+	}
+	out = out[:n]
+	clear(out)
+	return out
+}
+
 // GetPaths looks up several object-key PATHS in data at once, in a single pass —
 // the multi-path form of Get (as GetMany is the multi-key form). Each paths[n] is a
 // key path like Get's variadic keys; out[n] receives the raw value bytes at that
@@ -187,14 +190,7 @@ func GetPathsCompact(data []byte, paths [][]string, out [][]byte) ([][]byte, err
 }
 
 func getPaths(data []byte, paths [][]string, out [][]byte, compact bool) ([][]byte, error) {
-	// One sized allocation (or a cleared reuse) instead of growing a nil out
-	// by repeated append.
-	if cap(out) < len(paths) {
-		out = make([][]byte, len(paths))
-	} else {
-		out = out[:len(paths)]
-		clear(out)
-	}
+	out = resetValues(out, len(paths))
 	i := unstable.SkipWS(data, 0)
 	if uint(i) >= uint(len(data)) {
 		return out, unstable.ErrTruncated
@@ -207,9 +203,7 @@ func getPaths(data []byte, paths [][]string, out [][]byte, compact bool) ([][]by
 	// for the whole traversal instead of a slice per descended object.
 	maxDepth := 0
 	for _, p := range paths {
-		if len(p) > maxDepth {
-			maxDepth = len(p)
-		}
+		maxDepth = max(maxDepth, len(p))
 	}
 	// The shared active-index scratch is len(paths)*(maxDepth+1) ints. For the common
 	// small lookup that fits in a stack array, avoiding the heap allocation entirely;
@@ -284,7 +278,7 @@ func walkPaths(data []byte, i, depth int, active, free []int, paths [][]string, 
 		// Key read with the no-escape fast path inline; see getMany.
 		var key string
 		var ni int
-		if uint(i) >= uint(len(data)) || data[i] != '"' {
+		if data[i] != '"' {
 			return i, unstable.ErrInvalidJSON, true
 		}
 		ks := i + 1
@@ -475,19 +469,36 @@ func LookupCompact(data []byte, keys ...string) ([]byte, error) {
 }
 
 func get(data []byte, compact bool, keys ...string) ([]byte, int, error) {
-	i := unstable.SkipWS(data, 0)
-	for _, key := range keys {
-		var err error
-		i, err = objectField(data, i, key, compact)
-		if err != nil {
-			return nil, i, err
-		}
+	i, err := descend(data, compact, keys)
+	if err != nil {
+		return nil, i, err
 	}
 	end, err := unstable.SkipValue(data, i)
 	if err != nil {
 		return nil, i, err
 	}
 	return data[i:end], i, nil
+}
+
+// descend walks the object-key path keys from the document's root and returns
+// the index of the value there, or of what stopped it.
+func descend(data []byte, compact bool, keys []string) (int, error) {
+	i := unstable.SkipWS(data, 0)
+	for _, key := range keys {
+		var err error
+		if i, err = objectField(data, i, key, compact); err != nil {
+			return i, err
+		}
+	}
+	return i, nil
+}
+
+// stopped maps a callback's error to the walk's: ErrStop ends it cleanly.
+func stopped(err error) error {
+	if err == ErrStop || errors.Is(err, ErrStop) {
+		return nil
+	}
+	return err
 }
 
 // ObjectEach calls fn once for every member of the JSON object reached by the
@@ -521,13 +532,9 @@ func ObjectEachCompact(data []byte, fn func(key string, value []byte) error, key
 }
 
 func objectEach(data []byte, fn func(key string, value []byte) error, compact bool, keys ...string) error {
-	i := unstable.SkipWS(data, 0)
-	for _, key := range keys {
-		var err error
-		i, err = objectField(data, i, key, compact)
-		if err != nil {
-			return err
-		}
+	i, err := descend(data, compact, keys)
+	if err != nil {
+		return err
 	}
 	i = unstable.SkipWSCompact(data, i, compact)
 	if uint(i) >= uint(len(data)) {
@@ -555,7 +562,7 @@ func objectEach(data []byte, fn func(key string, value []byte) error, compact bo
 		// Key read with the no-escape fast path inline; see getMany.
 		var key string
 		var ni int
-		if uint(i) >= uint(len(data)) || data[i] != '"' {
+		if data[i] != '"' {
 			return unstable.ErrInvalidJSON
 		}
 		ks := i + 1
@@ -593,10 +600,7 @@ func objectEach(data []byte, fn func(key string, value []byte) error, compact bo
 			return err
 		}
 		if err := fn(key, data[start:end]); err != nil {
-			if err == ErrStop || errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
+			return stopped(err)
 		}
 		i = unstable.SkipWSCompact(data, end, compact)
 		if uint(i) >= uint(len(data)) {
@@ -644,13 +648,9 @@ func ArrayEachCompact(data []byte, fn func(value []byte) error, keys ...string) 
 }
 
 func arrayEach(data []byte, fn func(value []byte) error, compact bool, keys ...string) error {
-	i := unstable.SkipWS(data, 0)
-	for _, key := range keys {
-		var err error
-		i, err = objectField(data, i, key, compact)
-		if err != nil {
-			return err
-		}
+	i, err := descend(data, compact, keys)
+	if err != nil {
+		return err
 	}
 	i = unstable.SkipWSCompact(data, i, compact)
 	if uint(i) >= uint(len(data)) {
@@ -714,10 +714,7 @@ func arrayEach(data []byte, fn func(value []byte) error, compact bool, keys ...s
 			return err
 		}
 		if err := fn(data[start:end]); err != nil {
-			if err == ErrStop || errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
+			return stopped(err)
 		}
 		i = unstable.SkipWSCompact(data, end, compact)
 		if uint(i) >= uint(len(data)) {
@@ -757,13 +754,9 @@ func ArrayEachIndexCompact(data []byte, fn func(index int, value []byte) error, 
 // call to every element of the hot walker — and the two are held to the same
 // spans by TestArrayEachIndexMatchesArrayEach.
 func arrayEachIndex(data []byte, fn func(index int, value []byte) error, compact bool, keys ...string) error {
-	i := unstable.SkipWS(data, 0)
-	for _, key := range keys {
-		var err error
-		i, err = objectField(data, i, key, compact)
-		if err != nil {
-			return err
-		}
+	i, err := descend(data, compact, keys)
+	if err != nil {
+		return err
 	}
 	i = unstable.SkipWSCompact(data, i, compact)
 	if uint(i) >= uint(len(data)) {
@@ -810,10 +803,7 @@ func arrayEachIndex(data []byte, fn func(index int, value []byte) error, compact
 			return err
 		}
 		if err := fn(n, data[start:end]); err != nil {
-			if err == ErrStop || errors.Is(err, ErrStop) {
-				return nil
-			}
-			return err
+			return stopped(err)
 		}
 		i = unstable.SkipWSCompact(data, end, compact)
 		if uint(i) >= uint(len(data)) {
@@ -859,7 +849,7 @@ func objectField(data []byte, i int, key string, compact bool) (int, error) {
 		// Key read with the no-escape fast path inline; see getMany.
 		var k string
 		var ni int
-		if uint(i) >= uint(len(data)) || data[i] != '"' {
+		if data[i] != '"' {
 			return i, unstable.ErrInvalidJSON
 		}
 		ks := i + 1

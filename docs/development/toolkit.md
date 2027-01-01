@@ -58,9 +58,11 @@ Implementation guidance for the public `pkg/json` API.
     buffer at 0 allocs. One scratch serves every level (the argument is next to the
     buffer). The snapshot's end comes from `SkipValue`, which can disagree with the
     walk on malformed input, hence the guarded fallback.
-  - A kept container member is re-emitted by `emitKeptCompact(src, base)` +
-    `compactValue`, so `RemoveWhitespace` holds, reading from whichever buffer holds
-    the original.
+  - A kept container member is re-emitted by `emitKept` + `compactValue`, so
+    `RemoveWhitespace` holds; `finishEarly` points it at whichever buffer holds the
+    original.
+  - Objects and arrays share one container loop in `handle`. The whitespace skips in
+    it stay expanded: a helper costs 16% cycles on pretty input.
   - Keep `emitField` unchanged and inlinable (parameterizing it by `src`/`base` costs
     88 > 80); new arms go out of line, and `keepKey`'s length pre-filter leads the
     container branch.
@@ -107,9 +109,9 @@ Implementation guidance for the public `pkg/json` API.
   from where the previous call left the cursor, tracked by `open` (keys of nested
   objects entered and not yet closed), `entered` (the root's `{` passed), `after`
   (cursor just past a member's value), `pending` (the closer of a container a callback
-  left with `ErrStop`; `finish` skips the rest first) and `done` (a keyless call
+  left with `ErrStop`; `skipRest` skips the rest first) and `done` (a keyless call
   consumed the root). A new path shares the open prefix, closes deeper objects with
-  `closeObject`, and scans forward; a miss that reaches an object's `}` goes through
+  `skipRest`, and scans forward; a miss that reaches an object's `}` goes through
   `closed`, so the next path resolves from the parent; a key behind the cursor is
   `ErrKeyNotFound`, because the buffer is a bounded window. Tests:
   `TestStreamContinuesToTheNextPath`, `TestStreamContinuationIsForwardOnly`,
@@ -131,7 +133,8 @@ Implementation guidance for the public `pkg/json` API.
   bulk to `IndexEscape`. Deciding per run keeps `indexEscape` inlinable; a per-word
   budget, a SWAR prescan inside `indexEscape` and an asm scalar peek are all slower.
 - `EscapeString` (Builder) escapes the tail into a stack `[128]byte` (non-escaping);
-  longer tails grow on the heap.
+  longer tails grow on the heap. The tail is escaped before the clean prefix is
+  written, so the Builder grows once (`writeEscaped`).
 - **Ill-formed UTF-8 becomes U+FFFD when escaping**, as encoding/json does when
   marshaling. The walk uses a predicate widened by non-ASCII bytes
   (`SwarNeedsEscapeOrNonASCII`, `IndexEscapeNonASCII`) until the first non-ASCII

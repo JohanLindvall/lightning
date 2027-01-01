@@ -145,10 +145,7 @@ func NewReader(r io.Reader, opts ...ReaderOption) *Reader {
 	for _, o := range opts {
 		o(&c)
 	}
-	if c.bufSize > c.maxElem {
-		c.bufSize = c.maxElem
-	}
-	return &Reader{r: r, buf: make([]byte, c.bufSize), maxBuf: c.maxElem}
+	return &Reader{r: r, buf: make([]byte, min(c.bufSize, c.maxElem)), maxBuf: c.maxElem}
 }
 
 // Reset starts a new document on rd, keeping the buffer this reader has
@@ -187,11 +184,17 @@ func (r *Reader) ArrayEach(fn func(value []byte) error, keys ...string) error {
 		return err
 	}
 	stopped, err := r.arrayEach(fn)
+	return r.leave(stopped, err, ']')
+}
+
+// leave records where a walk ended: past its container, or, when the callback
+// stopped it, inside one whose closer is still to come.
+func (r *Reader) leave(stopped bool, err error, closer byte) error {
 	if err != nil {
 		return err
 	}
 	if stopped {
-		r.pending = ']'
+		r.pending = closer
 	}
 	r.after = true
 	return nil
@@ -297,14 +300,7 @@ func (r *Reader) ObjectEach(fn func(key string, value []byte) error, keys ...str
 		return err
 	}
 	stopped, err := r.objectEach(fn)
-	if err != nil {
-		return err
-	}
-	if stopped {
-		r.pending = '}'
-	}
-	r.after = true
-	return nil
+	return r.leave(stopped, err, '}')
 }
 
 // objectEach walks the object at the cursor; stopped as in arrayEach.
@@ -489,8 +485,10 @@ func (r *Reader) Elements(keys ...string) iter.Seq2[[]byte, error] {
 // is ErrKeyNotFound. On a fresh document, and for the first key that opens
 // a new object, the scan is the original one.
 func (r *Reader) enter(keys []string) error {
-	if r.pending != 0 {
-		if err := r.finish(); err != nil {
+	if closer := r.pending; closer != 0 {
+		// A callback stopped inside this container: step past what is left of it.
+		r.pending = 0
+		if err := r.skipRest(closer); err != nil {
 			return err
 		}
 	}
@@ -511,7 +509,7 @@ func (r *Reader) enter(keys []string) error {
 		n++
 	}
 	for len(r.open) > n {
-		if err := r.closeObject(); err != nil {
+		if err := r.skipRest('}'); err != nil {
 			return err
 		}
 		r.open = r.open[:len(r.open)-1]
@@ -531,9 +529,7 @@ func (r *Reader) enter(keys []string) error {
 				return unstable.ErrExpectObject
 			}
 			r.pos++
-			if !r.entered {
-				r.entered = true
-			}
+			r.entered = true
 		} else {
 			// Past a member's value: its separator comes first. A closing
 			// brace ends the object without the key — and leaves the object
@@ -643,19 +639,13 @@ func (r *Reader) closed(d int) error {
 	return unstable.ErrKeyNotFound
 }
 
-// finish skips what remains of a container a callback stopped inside with
-// ErrStop — the elements or members after the one it returned from, and the
-// closer — so the next path resolves from the container's parent.
-func (r *Reader) finish() error {
-	closer := r.pending
-	r.pending = 0
+// skipRest skips the members or elements that remain of the innermost open
+// container, from just past a value to the closer.
+func (r *Reader) skipRest(closer byte) error {
 	for {
 		done, err := r.afterElement(closer)
-		if err != nil {
+		if done || err != nil {
 			return err
-		}
-		if done {
-			return nil
 		}
 		if closer == '}' {
 			if _, err := r.key(); err != nil {
@@ -664,29 +654,6 @@ func (r *Reader) finish() error {
 			if err := r.colon(); err != nil {
 				return err
 			}
-		}
-		if err := r.skip(); err != nil {
-			return err
-		}
-	}
-}
-
-// closeObject skips the members that remain of the innermost open object,
-// from just past a member's value to the closing brace.
-func (r *Reader) closeObject() error {
-	for {
-		done, err := r.afterElement('}')
-		if err != nil {
-			return err
-		}
-		if done {
-			return nil
-		}
-		if _, err := r.key(); err != nil {
-			return err
-		}
-		if err := r.colon(); err != nil {
-			return err
 		}
 		if err := r.skip(); err != nil {
 			return err

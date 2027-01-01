@@ -32,7 +32,7 @@ one flag switches every walk.
   `validNumberRun`, `countKernel`; a two-call Go dispatch costs 164). Entries called
   once per ring (`parseFloatPoints`, `validPointsRun`) select in Go. A body reached
   only by tail jump still needs a Go declaration for asmdecl.
-- **Handoff** (`decodeFloat64Slice`, `decodeIntSlice`, `decodeUintSlice`,
+- **Handoff** (`decodeFloat64Slice`, `decodeIntegerSlice`,
   `DecodeFloat64Points`): `hold` gives the element a call stopped at to the scalar
   code. The strike counter `run` starts at 1, resets to 2 after a productive call and
   drops by 1 per unproductive one, so a hopeless array costs one call and a helpful
@@ -130,16 +130,15 @@ one flag switches every walk.
   `w|0x20` folds `[`/`]` onto `{`/`}`, so three has-byte tests are exact (a bit-cube of
   the four brackets would also match `Y _ y DEL`), and only the lowest flagged lane
   is valid — then passes the start offset to the asm body, which takes any remainder
-  itself (a Go byte loop costs ~11 instructions a byte). `skipObjectDepth`/
-  `skipArrayDepth` write the first word inline so its six 64-bit immediates hoist out
-  of the loop. Tests: `TestStructuralMaskMatchesByteScan`,
+  itself (a Go byte loop costs ~11 instructions a byte). `skipDepth` writes the first word
+  inline so its six 64-bit immediates hoist out of the loop. Tests: `TestStructuralMaskMatchesByteScan`,
   `TestIndexStructuralAtMatchesScalar`.
 - **Container skip** (`skipfast.go`, `skipfast_{amd64,arm64}.s`; the sonic-rs
   `skip_container`/JSONSki technique). `SkipValue` is the dispatch. Objects always
   take the block scan, and so does an array whose first element is `{`, `[` or `"`.
   After a scalar first element, `structuralMask` over the next 16 bytes routes it:
   `]` returns the end, `"` goes to the block scan (`[timestamp,"value"]` takes one
-  block), and anything else goes to `skipArray` — all-number arrays, and `{`/`[`
+  block), and anything else goes to `skipContainer` — all-number arrays, and `{`/`[`
   deliberately, because that path is the `MaxDepth` bound for the shape
   (`TestSkipValueArrayProbeMatchesScalar`). The block scan streams 64-byte blocks:
   four bitmaps — `"`, `\`, and only this container's open/close bracket (`isArray`
@@ -192,7 +191,7 @@ one flag switches every walk.
     the scalar oracle over random documents plus `boundaryDocs()`, with truncation
     safety. Benches: `BenchmarkSkipBlocksVariant`, `BenchmarkSkipContainer`,
     `BenchmarkSkipSmall`, `BenchmarkSkipSmallAtEnd`, `BenchmarkSkipSmallScalar` (the
-    same shapes through `skipObject`/`skipArray`, which win only on the tiniest
+    same shapes through `skipContainer`, which wins only on the tiniest
     containers).
 - `SkipString` peels its first scan out of its loop (escapes continue in
   `skipStringEscaped`), sparing clean strings a header spill; it still doesn't inline

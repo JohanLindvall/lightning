@@ -74,51 +74,28 @@ func setSpan(in, rawVal []byte, keys []string) (start, end int, insert []byte, m
 		empty := uint(p) >= uint(len(in)) || in[p] == '}'
 		found, valStart, valEnd := false, 0, 0
 		lastValEnd := afterBrace // end of the last member's value, for appending
-		for uint(p) < uint(len(in)) && in[p] != '}' {
-			// The key read with its no-escape fast path inline, as in getMany
-			// (see get.go): unstable.ReadKey never inlines, but the common case —
-			// a quoted key with no backslash — is just an IndexCloseOrEscape scan
-			// and an UnsafeStr alias, both of which do inline here. Only an
-			// escaped key or an error calls ReadKey; a non-quote byte breaks out
-			// exactly as ReadKey's ErrInvalidJSON did.
-			var k string
-			var np int
-			if in[p] != '"' {
+		for !empty {
+			k, vs := memberKey(in, p)
+			if vs < 0 {
 				break
 			}
-			ks := p + 1
-			if e := unstable.IndexCloseOrEscapeAt(in, ks); uint(e) < uint(len(in)) && in[e] == '"' {
-				k, np = unstable.UnsafeStr(in[ks:e]), e+1
-			} else {
-				var err error
-				if k, np, err = unstable.ReadKey(in, p); err != nil {
-					break
-				}
-			}
-			p = unstable.SkipWS(in, np)
-			if uint(p) >= uint(len(in)) || in[p] != ':' {
-				break
-			}
-			p = unstable.SkipWS(in, p+1)
-			vs := p
 			if k == keys[level] {
 				found, valStart = true, vs
 				if level == len(keys)-1 {
-					valEnd = skipValueOrEnd(in, p)
+					valEnd = skipValueOrEnd(in, vs)
 				}
 				// Not the leaf: descending into this value — the next level walks
 				// it member by member anyway, so don't pre-skip the whole subtree
 				// here (that would scan every on-path container twice).
 				break
 			}
-			ve := skipValueOrEnd(in, p)
+			ve := skipValueOrEnd(in, vs)
 			lastValEnd = ve
 			p = unstable.SkipWS(in, ve)
-			if uint(p) < uint(len(in)) && in[p] == ',' {
-				p = unstable.SkipWS(in, p+1)
-				continue
+			if uint(p) >= uint(len(in)) || in[p] != ',' {
+				break
 			}
-			break
+			p = unstable.SkipWS(in, p+1)
 		}
 		if found {
 			if level == len(keys)-1 {
@@ -195,10 +172,7 @@ func skipValueOrEnd(data []byte, i int) int {
 // duplicate-key document.
 func SetMany(in, out []byte, rawVal [][]byte, keys []string) []byte {
 	out = out[:0]
-	n := len(keys)
-	if n > len(rawVal) {
-		n = len(rawVal)
-	}
+	n := min(len(keys), len(rawVal))
 	j := unstable.SkipWS(in, 0)
 	if uint(j) >= uint(len(in)) || in[j] != '{' {
 		return setManyNonObject(in, out, rawVal, keys, n, j)
@@ -232,29 +206,12 @@ func SetMany(in, out []byte, rawVal [][]byte, keys []string) []byte {
 	p := unstable.SkipWS(in, afterBrace)
 	empty := uint(p) >= uint(len(in)) || in[p] == '}'
 	lastValEnd := afterBrace // insertion point for new members: after the last value
-	for uint(p) < uint(len(in)) && in[p] != '}' {
-		// Key read with the no-escape fast path inline; see setSpan.
-		var k string
-		var np int
-		if in[p] != '"' {
+	for !empty {
+		k, vs := memberKey(in, p)
+		if vs < 0 {
 			break
 		}
-		ks := p + 1
-		if e := unstable.IndexCloseOrEscapeAt(in, ks); uint(e) < uint(len(in)) && in[e] == '"' {
-			k, np = unstable.UnsafeStr(in[ks:e]), e+1
-		} else {
-			var err error
-			if k, np, err = unstable.ReadKey(in, p); err != nil {
-				break
-			}
-		}
-		q := unstable.SkipWS(in, np)
-		if uint(q) >= uint(len(in)) || in[q] != ':' {
-			break
-		}
-		q = unstable.SkipWS(in, q+1)
-		vs := q
-		ve := skipValueOrEnd(in, q)
+		ve := skipValueOrEnd(in, vs)
 		lastValEnd = ve
 		// Replace this member's value if its key was requested and not yet set
 		// (the first occurrence wins, as in GetMany). Key sets are small, so the
@@ -281,11 +238,10 @@ func SetMany(in, out []byte, rawVal [][]byte, keys []string) []byte {
 			return append(out, in[prev:]...)
 		}
 		p = unstable.SkipWS(in, ve)
-		if uint(p) < uint(len(in)) && in[p] == ',' {
-			p = unstable.SkipWS(in, p+1)
-			continue
+		if uint(p) >= uint(len(in)) || in[p] != ',' {
+			break
 		}
-		break
+		p = unstable.SkipWS(in, p+1)
 	}
 	// Copy the untouched remainder up to the insertion point, append any keys
 	// that were not found, then copy the tail (the closing brace onward).
@@ -362,10 +318,7 @@ func dupKey(keys []string, m int) bool {
 // shorter than paths the surplus paths are ignored.
 func SetPaths(in, out []byte, rawVal [][]byte, paths [][]string) []byte {
 	out = out[:0]
-	n := len(paths)
-	if n > len(rawVal) {
-		n = len(rawVal)
-	}
+	n := min(len(paths), len(rawVal))
 	i := unstable.SkipWS(in, 0)
 	// A nil/empty path replaces the whole document (the first such path wins).
 	for m := 0; m < n; m++ {
@@ -433,28 +386,11 @@ func setObject(in, out []byte, i, depth int, active []int, paths [][]string, raw
 	// member instead was -2.9% and +2.3%).
 	var idxbuf [8]int
 	recurse := idxbuf[:0]
-	for uint(p) < uint(len(in)) && in[p] != '}' {
-		// Key read with the no-escape fast path inline; see setSpan.
-		var k string
-		var np int
-		if in[p] != '"' {
+	for !empty {
+		k, vs := memberKey(in, p)
+		if vs < 0 {
 			break
 		}
-		ks := p + 1
-		if e := unstable.IndexCloseOrEscapeAt(in, ks); uint(e) < uint(len(in)) && in[e] == '"' {
-			k, np = unstable.UnsafeStr(in[ks:e]), e+1
-		} else {
-			var err error
-			if k, np, err = unstable.ReadKey(in, p); err != nil {
-				break
-			}
-		}
-		q := unstable.SkipWS(in, np)
-		if uint(q) >= uint(len(in)) || in[q] != ':' {
-			break
-		}
-		q = unstable.SkipWS(in, q+1)
-		vs := q
 
 		ending := -1 // an active path ending at this key (replace its value)
 		recurse = recurse[:0]
@@ -482,7 +418,7 @@ func setObject(in, out []byte, i, depth int, active []int, paths [][]string, raw
 		}
 		var ve int
 		if ending >= 0 {
-			ve = skipValueOrEnd(in, q)
+			ve = skipValueOrEnd(in, vs)
 			out = append(out, in[prev:vs]...) // copy through up to the old value...
 			out = append(out, rawVal[ending]...)
 			prev = ve
@@ -495,12 +431,12 @@ func setObject(in, out []byte, i, depth int, active []int, paths [][]string, raw
 			prev = ve
 		} else if len(recurse) > 0 {
 			// Path continues but this value is not an object: replace it.
-			ve = skipValueOrEnd(in, q)
+			ve = skipValueOrEnd(in, vs)
 			out = append(out, in[prev:vs]...)
 			out = appendMergedObject(out, paths, rawVal, recurse, depth+1)
 			prev = ve
 		} else {
-			ve = skipValueOrEnd(in, q)
+			ve = skipValueOrEnd(in, vs)
 		}
 		lastValEnd = ve
 
@@ -523,11 +459,10 @@ func setObject(in, out []byte, i, depth int, active []int, paths [][]string, raw
 		}
 
 		p = unstable.SkipWS(in, ve)
-		if uint(p) < uint(len(in)) && in[p] == ',' {
-			p = unstable.SkipWS(in, p+1)
-			continue
+		if uint(p) >= uint(len(in)) || in[p] != ',' {
+			break
 		}
-		break
+		p = unstable.SkipWS(in, p+1)
 	}
 	objEnd := p
 	if uint(objEnd) < uint(len(in)) && in[objEnd] == '}' {
@@ -610,4 +545,27 @@ func appendMergedObject(out []byte, paths [][]string, rawVal [][]byte, idx []int
 	out = append(out, '{')
 	out = appendMembers(out, paths, rawVal, idx, depth, false)
 	return append(out, '}')
+}
+
+// memberKey reads the member key at in[p] and its colon, and returns the key and the
+// index of the value, which is negative where there is no well-formed key.
+func memberKey(in []byte, p int) (key string, value int) {
+	if uint(p) >= uint(len(in)) || in[p] != '"' {
+		return "", -1
+	}
+	// ReadKey's no-escape path, written out to spare the common key its call.
+	e := unstable.IndexCloseOrEscapeAt(in, p+1)
+	if uint(e) < uint(len(in)) && in[e] == '"' {
+		key, e = unstable.UnsafeStr(in[:e])[p+1:], e+1
+	} else {
+		var err error
+		if key, e, err = unstable.ReadKey(in, p); err != nil {
+			return "", -1
+		}
+	}
+	e = unstable.SkipWS(in, e)
+	if uint(e) >= uint(len(in)) || in[e] != ':' {
+		return "", -1
+	}
+	return key, unstable.SkipWS(in, e+1)
 }

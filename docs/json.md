@@ -168,6 +168,17 @@ type.
   faster on minified input; may error if the input does contain inter-token
   whitespace.
 
+The result never aliases `data`. To avoid an allocation per scalar, though, the
+numbers and the strings of up to 128 bytes in it are carved from small shared
+chunks, so one that outlives the rest of the result can keep a few KiB alive
+(512 bytes for a number). Copy it — `strings.Clone`, or the plain `float64` —
+if you retain single values from many documents. Strings that held escapes come
+from the [same chunks as in generated decoders](options.md). Object keys are
+shared between the objects that repeat them; maps, slices and longer strings are
+separate allocations. The same holds for the `any`, `[]any` and `map[string]any`
+fields of generated decoders, except that a scalar in a plain `any` field is an
+allocation of its own.
+
 A document nested deeper than 10 000 levels is rejected with `ErrMaxDepth` rather
 than descended into — the same bound `encoding/json` applies, and for the same
 reason: `DecodeAny` recurses once per nesting level, and a Go stack overflow is a
@@ -217,7 +228,7 @@ The divergences from `encoding/json.Valid` are these:
 
 | Input | `Valid` | `encoding/json.Valid` | Why |
 |---|:--:|:--:|---|
-| `01`, `+1`, `.5`, `5.` | ✅ | ❌ | `scanFloat` does arithmetic, not grammar checking |
+| `01`, `+1`, `.5`, `5.` | ✅ | ❌ | the float reader does arithmetic, not grammar checking |
 | `"…<0x09>…"` (raw control byte) | ✅ | ❌ | the string scanners stop at `"` and `\` only |
 | `{"a":<0x00>1}` | ✅ | ❌ | inter-token whitespace is every byte `<= 0x20` — one compare, not four |
 | `1e309` | ❌ | ✅ | overflows `float64`, so the decoder cannot represent it |

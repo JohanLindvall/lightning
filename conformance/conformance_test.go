@@ -232,7 +232,7 @@ func TestDestructiveDirective(t *testing.T) {
 
 	// The null rule has to hold here too, including on a buffer this decoder has
 	// already rewritten: a nocopy string field clears on null (the documented
-	// leaf divergence — see nullGuard) and a slice field nils (parity). Worth a
+	// leaf divergence — see readInto) and a slice field nils (parity). Worth a
 	// case of its own because destructive is the one mode that mutates data while
 	// decoding it, so a later field's null is read out of a buffer that no longer
 	// matches the caller's original bytes.
@@ -994,7 +994,7 @@ func seedNullDoc() NullDoc {
 // "identical to encoding/json except exactly this" instead of hand-writing an
 // expected struct. An explicit null stores the ZERO value in a scalar,
 // json.Number or time.Time field, where encoding/json leaves it as it was; every
-// other kind agrees (see nullGuard in main.go for why the parity version was
+// other kind agrees (see readInto in main.go for why the parity version was
 // reverted, and the README's divergence list).
 func zeroNullLeaves(d *NullDoc) {
 	d.Str, d.StrNC, d.Bool = "", "", false
@@ -1015,7 +1015,7 @@ func zeroNullLeaves(d *NullDoc) {
 // at once — that the divergence is exactly what it claims to be, and that it
 // reaches no further. A future change that widened it to, say, nested structs, or
 // that quietly closed it, fails here either way. Nothing about this is a fix
-// waiting to happen: it is the recorded trade in nullGuard.
+// waiting to happen: it is the recorded trade in readInto.
 func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	allNull := []byte(`{"str":null,"strNC":null,"bool":null,"i":null,"i8":null,` +
 		`"i64":null,"u":null,"u16":null,"f32":null,"f64":null,"num":null,` +

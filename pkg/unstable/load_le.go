@@ -5,7 +5,7 @@ package unstable
 import "unsafe"
 
 // load64 returns the eight bytes at data[i:i+8] as a little-endian word with
-// NO bounds check: the caller has already proven i+8 <= len(data) (scanFloat
+// NO bounds check: the caller has already proven i+8 <= len(data) (ReadFloat64OrNull
 // checks its whole 48-byte window once, up front). A checked data[i:i+8]
 // costs five instructions of slice arithmetic and compares per load, and the
 // float fast path issues four of them per number. Only on the little-endian

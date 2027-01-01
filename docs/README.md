@@ -76,7 +76,7 @@ Several of the hot-path techniques are borrowed from prior art:
   the inside-string bitmask, so string contents are absorbed into the bulk scan
   rather than re-scanned per string. (The arm64 `maskBlock` movemask uses the
   well-known byte-LSB gather, `(x & 0x01…01) * 0x0102…80 >> 56`.)
-- The float parser in `scanFloat` layers two published algorithms: William
+- The float parser in `ReadFloat64OrNull` layers two published algorithms: William
   Clinger's fast path for exactly-representable values, then the
   **[Eisel–Lemire](https://github.com/fastfloat/fast_float)** algorithm (Michael
   Eisel and Daniel Lemire) for the rest — bit-for-bit identical to

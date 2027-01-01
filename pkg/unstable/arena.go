@@ -57,9 +57,9 @@ const (
 // struct holds its arenas inline, and exported because generated code calls it.
 func NewArena[T any]() Arena[T] { return arena.Make[T](arenaChunkBytes) }
 
-// arenaCarve returns a length-0, capacity-n []T for the decode loop to append
-// into, carved from a's current chunk (or freshly allocated when the backing is
-// over arenaMaxCarve). Reserve advances the arena past the full capacity up
+// newSlice returns a length-0, capacity-n []T for a decode loop to append into
+// (nil for n == 0), carved from a's current chunk, or freshly allocated when a
+// is nil or the backing is over arenaMaxCarve. Reserve advances the arena past the full capacity up
 // front, so the region is exclusively this slice's: no later carve overlaps it,
 // and because the capacity is exactly n, a caller appending past it reallocates
 // to the heap rather than clobbering a neighbour.
@@ -68,9 +68,12 @@ func NewArena[T any]() Arena[T] { return arena.Make[T](arenaChunkBytes) }
 // — its chunks are []T — so there is no pointer reinterpretation to get wrong,
 // no alignment to maintain, and no need to restrict T to pointer-free kinds:
 // the GC scans a chunk correctly for whatever T is.
-func arenaCarve[T any](a *Arena[T], n int) []T {
+func newSlice[T any](a *Arena[T], n int) []T {
 	var zero T
-	if n*int(unsafe.Sizeof(zero)) > arenaMaxCarve {
+	if n == 0 {
+		return nil
+	}
+	if a == nil || n*int(unsafe.Sizeof(zero)) > arenaMaxCarve {
 		return make([]T, 0, n)
 	}
 	return a.Reserve(n)

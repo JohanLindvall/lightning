@@ -32,7 +32,7 @@ Read alongside the templates and comments in `main.go`.
   take a resliced buffer on purpose: the per-run gate guarantees ≥ `minVectorRun`
   bytes per call.
 - **One bound, then unchecked loads**: `load64`/`load32` are unchecked on
-  amd64/arm64; the caller proves the window once (`scanFloat`:
+  amd64/arm64; the caller proves the window once (`ReadFloat64OrNull`:
   `uint(i)+48 <= uint(len(data))`).
 - **`unsafeStr` reinterprets the slice header** (cost 3) because `unsafe.String`/
   `unsafe.Slice` add a negate, a compare and a panic branch per call. It has no
@@ -102,13 +102,13 @@ Rules:
   when detached. A directive on a type another root reaches gives it its own method
   too (marked in `emitted` after `entryTypes`); its copy inside the reaching root
   follows that root's directives.
-- **Every memo key carries the variant** (`g.prefix + g.cmark()`, names through
-  `g.decFn`/`g.csuf`) and every other body input: the nocopy/lax suffixes, the map key
+- **Every memo key carries the variant**: `g.reserve` puts `g.prefix` and `g.csuf` in
+  both the key and the function name. Its caller supplies every other body input: the nocopy/lax suffixes, the map key
   type, and the `root:` marker that keeps a named slice root's `GrowSliceEst` decoder
   apart from a field decoder of the same element type. Otherwise roots with different
   directives share a decoder — a plain root inheriting a destructive sibling's
   in-place unescape (`TestLaxDecoderIsolation`).
-- **Names.** Reserve decoder names with `g.uniq`, never a bare `g.used[fn] = true`. A
+- **Names.** Reserve decoder names with `g.reserve` (or `g.uniq`), never a bare `g.used[fn] = true`. A
   schema type named like a generated identifier — a decoder parameter or local, an
   import of the generated file, or a predeclared identifier the generated code uses on
   its own (`max`) — is a hard error (`reservedIdents`/`checkReservedNames`). **Adding
@@ -122,13 +122,11 @@ Rules:
   never from scanning the output, which contains JSON keys as string literals. A
   template that emits a new qualified name must set its flag. `isRaw`/`isNumber`/
   `isTime` match only through the schema's own qualifier.
-- **Which types get `UnmarshalJSON`** (`entryTypes`): start from the types nothing
-  references, mark what they reach, then promote a cycle nothing emitted enters — its
-  whole strongly connected component, chosen among components that are sources of the
-  still-uncovered subgraph (first in source order) — and repeat to a fixpoint. Both
-  choices keep the result independent of declaration order
+- **Which types get `UnmarshalJSON`** (`entryTypes`): a type gets one when everything
+  that reaches it is also reachable from it, so a type nothing references and every
+  member of a cycle nothing outside enters. The test is independent of declaration order
   (`TestEntryTypesOrderIndependent`). Generic and alias declarations warn and get no
-  method; an alias to a struct literal still registers in `g.structTypes` (not
+  method; an alias to a struct literal still registers in `g.types` (not
   `g.order`) so it decodes as a field type.
 - **Defined types as roots.** A type defined over a struct, slice or map
   (`type ruleRaw Rule`; `underlying` resolves chains, in-file or in a sibling) becomes
@@ -162,7 +160,7 @@ Rules:
 - **Map keys** (`mapKeyAssign`): a string, an integer kind, or a type defined over
   one. Integer keys parse with `unstable.ParseInt`/`ParseUint` from a non-escaping
   `[]byte(key)`; a non-numeric name is `ErrBadNumber`.
-- **`//lightning:strict`** is part of `cmark`/`csuf` (`Strict` suffix), so a type
+- **`//lightning:strict`** is part of `csuf` (`Strict` suffix), so a type
   reached from a strict and a loose root gets two decoders. `unknownKey()` emits
   either `skipUnknown` or `return i, &unstable.UnknownKeyError{Key: string([]byte(key))}`
   — the key copied because the error outlives the input; the position reported is the
@@ -197,7 +195,8 @@ Rules:
   pipe-separated alternates differ in length is emitted once per bucket
   (`TestLongKeyDispatch`).
 - **Trailing commas are rejected.** The generated object/slice/array/map loops
-  (`genStructBody`, `sliceDecoder`, `arrayDecoder`, `mapDecoder`), the batch loops and
+  (all written by `emitContainer`, which `genStructBody`, `sliceDecoder`,
+  `arrayDecoder` and `mapDecoder` fill in), the batch loops and
   `decodeAnyObject` use a first-iteration flag — `for first := true; ; first = false`,
   checked in the loop-top closer case, where a closer on a non-first iteration means a
   trailing comma; `decodeAnyArray` returns `[]` before its loop and checks for `]`
@@ -214,7 +213,7 @@ Rules:
   (string, bool, number, `json.Number`, `time.Time`) where encoding/json leaves it
   alone — a documented divergence pinned by `TestNullFieldsDivergeFromStdlib` (via
   `zeroNullLeaves`). Unconditional assignment keeps the common decode path free
-  of a per-leaf null probe. `laxField` tracks `nullGuard` through `nullAssigns`:
+  of a per-leaf null probe. `laxField` tracks `readInto` through `nullAssigns`:
   `json:"n"` and `json:"n,lax"` must agree on null handling. Any change to that
   behavior must update both paths and the compatibility guide together. Composites: slice/map/pointer/`any` become nil,
   `json.RawMessage` takes the literal `null`, nested structs and `[N]T` are untouched.

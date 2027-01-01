@@ -571,6 +571,33 @@ type Root struct {
 		wantNoWarn: []string{"unrecognized json tag option"},
 	},
 	{
+		// Sev is over a scalar that only a sibling declares, and is declared
+		// before the type it goes through: the order must not matter.
+		name: "a_scalar_chain_into_a_sibling_resolves_in_any_order",
+		schema: `package main
+
+type Root struct {
+	Sev Sev "json:\"sev\""
+}
+
+type Sev Level
+type Level Base
+
+type rootStd Root
+`,
+		extra: map[string]string{"other.go": "package main\n\ntype Base string\n"},
+		probe: `package main
+
+import "fmt"
+
+func main() {
+	var r Root
+	fmt.Println(r.UnmarshalJSON([]byte("{\"sev\":\"high\"}")), r.Sev)
+}
+`,
+		want: "<nil> high\n",
+	},
+	{
 		// A type declared in another file of the package was "unknown type",
 		// even when both files were named on the command line: each input
 		// resolved names against itself alone. A real package keeps its

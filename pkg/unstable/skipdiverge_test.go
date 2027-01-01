@@ -6,7 +6,7 @@ import (
 )
 
 // TestSkipPathsDivergeOnMalformed pins the three ways skipContainerFast and
-// skipObject/skipArray disagree, so neither side drifts silently — the same job
+// skipContainer disagree, so neither side drifts silently — the same job
 // TestValidDivergesFromStdlib does for Valid's deliberate disagreements with
 // encoding/json.
 //
@@ -27,9 +27,9 @@ func TestSkipPathsDivergeOnMalformed(t *testing.T) {
 
 	scalar := func(data []byte) (int, error) {
 		if data[0] == '{' {
-			return skipObject(data, 0)
+			return skipContainer(data, 0)
 		}
-		return skipArray(data, 0)
+		return skipContainer(data, 0)
 	}
 
 	type want struct {
@@ -43,8 +43,8 @@ func TestSkipPathsDivergeOnMalformed(t *testing.T) {
 		why        string
 	}{{
 		// Class 1: an unbalanced bracket of the *other* type. The block loop is
-		// told which pair to count and never sees the '['; skipObject descends
-		// into it via skipArray and keeps looking for the inner close.
+		// told which pair to count and never sees the '['; skipContainer
+		// descends into it and keeps looking for the inner close.
 		name: "other-type bracket, truncated",
 		in:   `{"a":[}` + strings.Repeat(" ", 80),
 		fast: want{7, nil},
@@ -135,8 +135,8 @@ func TestSkipBackslashLengthCliff(t *testing.T) {
 		}
 		// The scalar path has neither a block grid nor escape state, so it reads
 		// the quote as opening a string at every length.
-		if _, err := skipObject(data, 0); err != ErrTruncated {
-			t.Errorf("pad=%d: scalar skipObject err = %v, want %v", tc.pad, err, ErrTruncated)
+		if _, err := skipContainer(data, 0); err != ErrTruncated {
+			t.Errorf("pad=%d: scalar skipContainer err = %v, want %v", tc.pad, err, ErrTruncated)
 		}
 	}
 }
@@ -155,7 +155,7 @@ func TestSkipDepthDivergence(t *testing.T) {
 	if end, err := skipContainerFast(data, 0, '['); err != nil || end != len(data) {
 		t.Errorf("skipContainerFast past MaxDepth = (%d, %v), want (%d, nil) — the SIMD path is deliberately unbounded", end, err, len(data))
 	}
-	if _, err := skipArray(data, 0); err != ErrMaxDepth {
-		t.Errorf("scalar skipArray past MaxDepth = %v, want ErrMaxDepth", err)
+	if _, err := skipContainer(data, 0); err != ErrMaxDepth {
+		t.Errorf("scalar skipContainer past MaxDepth = %v, want ErrMaxDepth", err)
 	}
 }

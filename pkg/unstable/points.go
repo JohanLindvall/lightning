@@ -20,104 +20,70 @@ import "unsafe"
 func DecodeFloat64Points[T any](out *[]T, data []byte, i int) (int, error) {
 	var zero T
 	n := int(unsafe.Sizeof(zero) / 8)
-	if uint(i) >= uint(len(data)) {
-		return i, ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := ExpectNull(data, i)
-		if err != nil {
-			return end, err
+	if uint(i) >= uint(len(data)) || data[i] != '[' {
+		end, err := notOpen(data, i, ErrExpectArray)
+		if err == nil {
+			*out = nil
 		}
-		*out = nil
-		return end, nil
-	}
-	if data[i] != '[' {
-		return i, ErrExpectArray
+		return end, err
 	}
 	if len(*out) != 0 {
 		*out = (*out)[:0]
 	}
-	// hold gives the point a productive call stopped at to the per-point path,
-	// and run counts down to off on unproductive calls — 1 at first, 2 once
-	// the walk has taken something, the batch slice readers' rule — so the
-	// ring's first call, or the second in a row after the walk has taken
-	// something, switches it off. A ring the walk cannot take costs one call;
-	// a ring it has been taking survives a refusal at the first point of a
-	// later call, which on canada, before the kernel refined its Eisel-Lemire
-	// products, sent 8,573 of 55,563 points through the per-point path.
-	run, hold := 0, false
+	i, closed, err := firstElement(data, i+1)
+	if closed || err != nil {
+		return i, err
+	}
+	// run counts down to off on unproductive calls of the walk, the batch slice
+	// readers' rule (see decodeFloat64Slice): a ring it cannot take costs one
+	// call, and a ring it has been taking survives a refusal at the first point
+	// of a later call, which on canada, before the kernel refined its
+	// Eisel-Lemire products, sent 8,573 of 55,563 points through the per-point
+	// path. The point a productive call stopped at is decoded here.
+	run := 0
 	if useFloatRunLong {
 		run = 1
 	}
-	i++
-	for first := true; ; first = false {
-		if uint(i) < uint(len(data)) && data[i] <= ' ' {
-			i++
-			if uint(i) < uint(len(data)) && data[i] <= ' ' {
-				i = SkipWSRun(data, i+1)
-			}
-		}
-		if uint(i) >= uint(len(data)) {
-			return i, ErrTruncated
-		}
-		if data[i] == ']' {
-			if first {
-				return i + 1, nil
-			}
-			return i, ErrInvalidJSON
-		}
-		if run != 0 && !hold && data[i] == '[' {
-			s := *out
-			if s == nil {
-				s = make([]T, 0, max(4, 256/max(1, int(unsafe.Sizeof(zero)))))
-			} else if len(s) == cap(s) {
-				s = GrowSlice(s)
-			}
+	for {
+		s := spareSlot(*out)
+		if run != 0 && data[i] == '[' {
 			flat := unsafe.Slice((*float64)(unsafe.Pointer(unsafe.SliceData(s))), cap(s)*n)[len(s)*n:]
 			np, p, closed := parseFloatPoints(data, i, flat, n)
-			*out = s[:len(s)+np]
-			if np > 0 {
-				i = p
-				if closed != 0 {
-					return i + 1, nil
-				}
-				// The walk stopped at a point it does not take: that point is
-				// decoded below, and the walk resumes after it.
-				hold, run = true, 2
-				continue
+			s = s[:len(s)+np]
+			*out = s
+			if closed != 0 {
+				return p + 1, nil
 			}
 			run--
-		}
-		hold = false
-		if *out == nil {
-			*out = make([]T, 1, max(4, 256/max(1, int(unsafe.Sizeof(zero)))))
-		} else {
-			if len(*out) == cap(*out) {
-				*out = GrowSlice(*out)
+			if np > 0 {
+				run = 2
+				if i, err = afterComma(data, p); err != nil {
+					return i, err
+				}
 			}
-			*out = append(*out, zero)
 		}
-		elem := unsafe.Slice((*float64)(unsafe.Pointer(&(*out)[len(*out)-1])), n)
+		s = append(spareSlot(s), zero)
+		*out = s
+		elem := unsafe.Slice((*float64)(unsafe.Pointer(&s[len(s)-1])), n)
 		end, err := DecodeFloat64Array(elem, data, i)
 		if err != nil {
 			return end, err
 		}
-		i = end
-		if uint(i) < uint(len(data)) && data[i] <= ' ' {
-			i++
-			if uint(i) < uint(len(data)) && data[i] <= ' ' {
-				i = SkipWSRun(data, i+1)
-			}
+		if i, closed, err = nextElement(data, end); closed || err != nil {
+			return i, err
 		}
-		if uint(i) >= uint(len(data)) {
-			return i, ErrTruncated
-		}
-		if data[i] == ']' {
-			return i + 1, nil
-		}
-		if data[i] != ',' {
-			return i, ErrInvalidJSON
-		}
-		i++
 	}
+}
+
+// spareSlot returns s with room for an element, growing as the generated slice
+// decoders do.
+func spareSlot[T any](s []T) []T {
+	if s == nil {
+		var zero T
+		return make([]T, 0, max(4, 256/max(1, int(unsafe.Sizeof(zero)))))
+	}
+	if len(s) == cap(s) {
+		return GrowSlice(s)
+	}
+	return s
 }

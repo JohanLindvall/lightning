@@ -70,6 +70,8 @@ import (
 	"go/printer"
 	"go/token"
 	"io"
+	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,28 +111,20 @@ func generateTo(inPath string, warn io.Writer) error {
 	}
 
 	g := &gen{
-		warn:             warn,
-		fset:             fset,
-		pkg:              file.Name.Name,
-		structTypes:      map[string]*ast.StructType{},
-		sliceTypes:       map[string]*ast.ArrayType{},
-		mapTypes:         map[string]*ast.MapType{},
-		scalarTypes:      map[string]string{},
-		sibling:          map[string]bool{},
-		foreign:          map[string]string{},
-		needForeign:      map[string]bool{},
-		unmarshaler:      map[string]bool{},
-		order:            nil,
-		used:             map[string]bool{},
-		memo:             map[string]string{},
-		compactTypes:     map[string]bool{},
-		nocopyTypes:      map[string]bool{},
-		destructiveTypes: map[string]bool{},
-		arenaTypes:       map[string]bool{},
-		strictTypes:      map[string]bool{},
-		emptySliceTypes:  map[string]bool{},
-		typeDirectives:   map[string][]string{},
-		depthFns:         map[string]bool{},
+		warn:        warn,
+		fset:        fset,
+		pkg:         file.Name.Name,
+		types:       map[string]ast.Expr{},
+		scalarTypes: map[string]string{},
+		sibling:     map[string]bool{},
+		foreign:     map[string]string{},
+		needForeign: map[string]bool{},
+		unmarshaler: map[string]bool{},
+		used:        map[string]bool{},
+		memo:        map[string]string{},
+		directives:  map[string][]string{},
+		warned:      map[string]bool{},
+		depthFns:    map[string]bool{},
 	}
 
 	// Generated helper functions are named "lightning<ImportPath><Type>decode...",
@@ -177,10 +171,11 @@ func generateTo(inPath string, warn io.Writer) error {
 			if !ok {
 				continue
 			}
+			name := ts.Name.Name
 			attached[ts.Doc] = true
 			for _, dir := range lightningDirectives(ts.Doc) {
 				if !knownDirectives[dir] {
-					g.errs = append(g.errs, fmt.Errorf("unknown directive //lightning:%s on type %s", dir, ts.Name.Name))
+					g.errs = append(g.errs, fmt.Errorf("unknown directive //lightning:%s on type %s", dir, name))
 				}
 			}
 			// Two declaration forms carry a struct/slice/map type that no method
@@ -198,7 +193,7 @@ func generateTo(inPath string, warn io.Writer) error {
 			// nothing at all, the "no top-level struct, slice or map types
 			// found" error below still fires.
 			if ts.TypeParams != nil {
-				g.warnf("generic type %s gets no UnmarshalJSON: a decoder cannot be generated for a type with type parameters", ts.Name.Name)
+				g.warnf("generic type %s gets no UnmarshalJSON: a decoder cannot be generated for a type with type parameters", name)
 				continue
 			}
 			if ts.Assign.IsValid() {
@@ -210,103 +205,61 @@ func generateTo(inPath string, warn io.Writer) error {
 				// keeps that working while denying it the method it cannot
 				// have.
 				if st, isStruct := ts.Type.(*ast.StructType); isStruct {
-					g.structTypes[ts.Name.Name] = st
+					g.types[name] = st
 				}
-				g.warnf("type alias %s gets no UnmarshalJSON: a method can only be declared on a defined type (drop the '=' to define one)", ts.Name.Name)
+				g.warnf("type alias %s gets no UnmarshalJSON: a method can only be declared on a defined type (drop the '=' to define one)", name)
 				continue
 			}
 			dirs := lightningDirectives(gd.Doc, ts.Doc)
-			isStruct := false
-			switch t := ts.Type.(type) {
-			case *ast.StructType:
-				g.structTypes[ts.Name.Name] = t
-				g.order = append(g.order, ts.Name.Name)
-				isStruct = true
-			case *ast.ArrayType:
-				// A named slice root type (type Foo []T) for array-root documents.
-				if t.Len == nil {
-					g.sliceTypes[ts.Name.Name] = t
-					g.order = append(g.order, ts.Name.Name)
-				} else {
-					g.warnDirectives(dirs, ts.Name.Name, "a fixed-size array type gets no UnmarshalJSON")
+			def := ts.Type
+			// A type defined over a STRUCT, slice or map — `type raw Rule`
+			// — is a root of its own with the underlying type's shape
+			// WHEN IT ASKS: any //lightning: directive on it, the bare
+			// //lightning:root where no other applies. It is the idiom a
+			// hand-written UnmarshalJSON uses to decode its own fields
+			// without recursing into itself, so `raw` gets the generated
+			// method and `Rule` keeps the hand-written one, under raw's
+			// own directives. Opt-in, because the same spelling is the
+			// methodless TWIN — `type rootStd Root`, the reflection-only
+			// baseline the benchmarks and the stdlib comparisons are built
+			// on — and a twin that grew a method would measure lightning
+			// against itself.
+			if id, ok := def.(*ast.Ident); ok {
+				def = g.underlying(file, id.Name)
+				if _, scalar := def.(*ast.Ident); scalar {
+					// A defined scalar type — `type Severity string`, `type Level
+					// int32`, or one defined over another such type — gets no
+					// method (there is no document it could be the root of) but
+					// is resolvable wherever it is used: a field, an element, a
+					// map value or a pointee decodes as the underlying kind and
+					// converts. Registered by name; the chain is followed at the
+					// point of use (scalarKind), so a type defined over one
+					// declared later in the file resolves too.
+					g.scalarTypes[name] = id.Name
+					g.warnDirectives(dirs, name, "a defined scalar type gets no UnmarshalJSON; where it is used as a field it decodes as its underlying kind")
 					continue
 				}
-			case *ast.MapType:
-				// A named map root type (type Foo map[string]V) for object-root
-				// documents that are data maps rather than fixed records.
-				g.mapTypes[ts.Name.Name] = t
-				g.order = append(g.order, ts.Name.Name)
-			case *ast.Ident:
-				// A type defined over a STRUCT, slice or map — `type raw Rule`
-				// — is a root of its own with the underlying type's shape
-				// WHEN IT ASKS: any //lightning: directive on it, the bare
-				// //lightning:root where no other applies. It is the idiom a
-				// hand-written UnmarshalJSON uses to decode its own fields
-				// without recursing into itself, so `raw` gets the generated
-				// method and `Rule` keeps the hand-written one, under raw's
-				// own directives. Opt-in, because the same spelling is the
-				// methodless TWIN — `type rootStd Root`, the reflection-only
-				// baseline the benchmarks and the stdlib comparisons are built
-				// on — and a twin that grew a method would measure lightning
-				// against itself.
-				if u := g.underlying(file, t.Name); u != nil && len(dirs) > 0 {
-					switch ut := u.(type) {
-					case *ast.StructType:
-						g.structTypes[ts.Name.Name] = ut
-						isStruct = true
-					case *ast.ArrayType:
-						g.sliceTypes[ts.Name.Name] = ut
-					case *ast.MapType:
-						g.mapTypes[ts.Name.Name] = ut
-					}
-					g.order = append(g.order, ts.Name.Name)
-					break
-				}
-				// A defined scalar type — `type Severity string`, `type Level
-				// int32`, or one defined over another such type — gets no
-				// method (there is no document it could be the root of) but
-				// is resolvable wherever it is used: a field, an element, a
-				// map value or a pointee decodes as the underlying kind and
-				// converts. Registered by name; the chain is followed at the
-				// point of use (scalarKind), so a type defined over one
-				// declared later in the file resolves too.
-				if isScalar(t.Name) || g.scalarTypes[t.Name] != "" || g.declaresScalar(file, t.Name) {
-					g.scalarTypes[ts.Name.Name] = t.Name
-					g.warnDirectives(dirs, ts.Name.Name, "a defined scalar type gets no UnmarshalJSON; where it is used as a field it decodes as its underlying kind")
+				if len(dirs) == 0 {
 					continue
 				}
-				g.warnDirectives(dirs, ts.Name.Name, "not a struct, slice or map type")
-				continue
-			default:
-				g.warnDirectives(dirs, ts.Name.Name, "not a struct, slice or map type")
+			}
+			if !g.register(name, def) {
+				reason := "not a struct, slice or map type"
+				if _, ok := ts.Type.(*ast.ArrayType); ok {
+					reason = "a fixed-size array type gets no UnmarshalJSON"
+				}
+				g.warnDirectives(dirs, name, reason)
 				continue
 			}
+			g.order = append(g.order, name)
 			if len(dirs) > 0 {
-				g.typeDirectives[ts.Name.Name] = dirs
-			}
-			if hasDirective("lightning:compact", gd.Doc, ts.Doc) {
-				g.compactTypes[ts.Name.Name] = true
-			}
-			if hasDirective("lightning:nocopy", gd.Doc, ts.Doc) {
-				g.nocopyTypes[ts.Name.Name] = true
-			}
-			if hasDirective("lightning:destructive", gd.Doc, ts.Doc) {
-				g.destructiveTypes[ts.Name.Name] = true
-			}
-			if hasDirective("lightning:arena", gd.Doc, ts.Doc) {
-				g.arenaTypes[ts.Name.Name] = true
-			}
-			if hasDirective("lightning:strict", gd.Doc, ts.Doc) {
-				g.strictTypes[ts.Name.Name] = true
-			}
-			if hasDirective("lightning:emptyslice", gd.Doc, ts.Doc) {
-				g.emptySliceTypes[ts.Name.Name] = true
+				g.directives[name] = dirs
 			}
 			// nocopy is consumed only by slice/map roots (a struct's aliasing is
 			// governed per field by the ,nocopy tag), so on a struct root the
 			// bare directive silently did nothing.
-			if isStruct && g.nocopyTypes[ts.Name.Name] && !g.destructiveTypes[ts.Name.Name] {
-				g.warnf("//lightning:nocopy on struct type %s has no effect; use the ,nocopy tag on its string/raw fields", ts.Name.Name)
+			if _, isStruct := def.(*ast.StructType); isStruct && slices.Contains(dirs, "nocopy") && !slices.Contains(dirs, "destructive") {
+				g.warnf("//lightning:nocopy on struct type %s has no effect; use the ,nocopy tag on its string/raw fields", name)
 			}
 		}
 	}
@@ -365,24 +318,17 @@ func generateTo(inPath string, warn io.Writer) error {
 	// code) that an anonymous struct cannot express. With one top-level type — the
 	// common case — nothing is referenced, so every type still gets its method.
 	refs := make(map[string]map[string]bool, len(g.order))
-	referenced := map[string]bool{}
 	for _, name := range g.order {
+		// A self-reference does not make a type nested in another.
 		r := map[string]bool{}
-		if st, ok := g.structTypes[name]; ok {
-			for _, f := range st.Fields.List {
-				g.markReferenced(f.Type, name, r)
+		walkNames(g.types[name], func(n string) {
+			if g.structNamed(n) != nil && n != name {
+				r[n] = true
 			}
-		} else if at, ok := g.sliceTypes[name]; ok {
-			g.markReferenced(at.Elt, name, r)
-		} else if mt, ok := g.mapTypes[name]; ok {
-			g.markReferenced(mt.Value, name, r)
-		}
+		})
 		refs[name] = r
-		for u := range r {
-			referenced[u] = true
-		}
 	}
-	emitted := g.entryTypes(refs, referenced)
+	emitted := g.entryTypes(refs)
 
 	// A type another root reaches gets no method of its own — the reaching
 	// root emits its decoder, under the root's directives — unless it ASKS,
@@ -394,7 +340,7 @@ func generateTo(inPath string, warn io.Writer) error {
 	// and so needs one. The methodless-twin idiom is untouched: a twin
 	// carries no directive.
 	for _, name := range g.order {
-		if !emitted[name] && len(g.typeDirectives[name]) > 0 {
+		if !emitted[name] && len(g.directives[name]) > 0 {
 			emitted[name] = true
 		}
 	}
@@ -408,14 +354,15 @@ func generateTo(inPath string, warn io.Writer) error {
 		if !emitted[name] {
 			continue // nested in another type; its decoder is emitted there
 		}
-		g.compact = g.compactTypes[name]
-		g.destructive = g.destructiveTypes[name]
+		has := func(dir string) bool { return slices.Contains(g.directives[name], dir) }
+		g.compact = has("compact")
+		g.destructive = has("destructive")
 		// A destructive root aliases the very buffer it decodes into, so it is nocopy
 		// too; a plain //lightning:nocopy root (slice/map) aliases its keys/elements.
-		g.nocopy = g.destructive || g.nocopyTypes[name]
-		g.arena = g.arenaTypes[name]
-		g.strict = g.strictTypes[name]
-		g.emptySlice = g.emptySliceTypes[name]
+		g.nocopy = g.destructive || has("nocopy")
+		g.arena = has("arena")
+		g.strict = has("strict")
+		g.emptySlice = has("emptyslice")
 		g.prefix = "lightning" + g.pathFrag + name
 		// Reset per root: the arena struct and its fields belong to this root
 		// alone, which is sound because g.prefix is per-root too, so no decoder
@@ -454,31 +401,23 @@ type gen struct {
 	warn        io.Writer // diagnostic stream (os.Stderr in a real run)
 	fset        *token.FileSet
 	pkg         string
-	structTypes map[string]*ast.StructType
-	sliceTypes  map[string]*ast.ArrayType // named slice root types (type X []T)
-	mapTypes    map[string]*ast.MapType   // named map root types (type X map[string]V)
-	scalarTypes map[string]string         // defined scalar types (type Sev string): name -> underlying (possibly another defined type)
-	sibling     map[string]bool           // named types declared in the package's other files: resolvable as fields, never roots
-	unmarshaler map[string]bool           // types with a hand-written UnmarshalJSON, in this file or a sibling: delegated to, never generated for
+	types       map[string]ast.Expr // named struct, slice and map types
+	scalarTypes map[string]string   // defined scalar types (type Sev string): name -> underlying (possibly another defined type)
+	sibling     map[string]bool     // named types declared in the package's other files: resolvable as fields, never roots
+	unmarshaler map[string]bool     // types with a hand-written UnmarshalJSON, in this file or a sibling: delegated to, never generated for
 	order       []string
 
 	used map[string]bool   // reserved decoder function names
 	memo map[string]string // type-key -> decoder function name (dedupe)
 
-	// Comment-directive selectors, keyed by top-level type name:
-	//   //lightning:compact      -> compactTypes      (elide inter-token SkipWS)
-	//   //lightning:nocopy       -> nocopyTypes       (slice/map root aliases keys/elements)
-	//   //lightning:destructive  -> destructiveTypes  (unescape strings into the input
-	//                                                   buffer, destroying it; implies nocopy)
-	//   //lightning:arena        -> arenaTypes        (batch small scalar-slice backings
-	//                                                   into per-decode arena chunks)
-	compactTypes     map[string]bool
-	nocopyTypes      map[string]bool
-	destructiveTypes map[string]bool
-	arenaTypes       map[string]bool
-	strictTypes      map[string]bool
-	emptySliceTypes  map[string]bool
-	typeDirectives   map[string][]string // every directive a type carries, for misplacement warnings
+	// The //lightning: directives each top-level type carries:
+	//   compact      elide inter-token SkipWS
+	//   nocopy       slice/map root aliases keys/elements
+	//   destructive  unescape strings into the input buffer, destroying it; implies nocopy
+	//   arena        batch small scalar-slice backings into per-decode arena chunks
+	//   strict       an unknown object key is an error
+	//   emptyslice   [] decodes to a non-nil slice
+	directives map[string][]string
 
 	// Working flags for the root type currently being generated, derived from the
 	// directive sets above.
@@ -542,14 +481,6 @@ type gen struct {
 
 }
 
-// collectQualifiers records how the input file spells encoding/json and time.
-// The generated file is a *sibling* with its own import block, so it must both
-// recognize the schema's qualifier (an aliased `import ej "encoding/json"` makes
-// ej.RawMessage the real thing and json.RawMessage a foreign type) and re-import
-// under that same alias, since every type it emits is printed from the schema's
-// own AST. A blank or dot import contributes no qualifier: `_` names nothing and
-// a dot-imported RawMessage arrives as a bare identifier, which the generator
-// does not resolve.
 // registerSiblings makes the package's other files' named types resolvable:
 // every struct, slice, map and defined scalar type declared in a sibling .go
 // file of inPath's directory — the same package, not a test file, not a
@@ -589,44 +520,24 @@ func (g *gen) registerSiblings(inPath string, file *ast.File) {
 			continue
 		}
 		g.collectUnmarshalers(sib)
-		for _, d := range sib.Decls {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
+		for ts := range definedTypes(sib) {
+			n := ts.Name.Name
+			if g.types[n] != nil || g.scalarTypes[n] != "" {
 				continue
 			}
-			for _, sp := range gd.Specs {
-				ts, ok := sp.(*ast.TypeSpec)
-				if !ok || ts.TypeParams != nil || ts.Assign.IsValid() {
-					continue
-				}
-				n := ts.Name.Name
-				if g.structTypes[n] != nil || g.sliceTypes[n] != nil || g.mapTypes[n] != nil || g.scalarTypes[n] != "" {
-					continue
-				}
-				switch t := ts.Type.(type) {
-				case *ast.StructType:
-					g.structTypes[n] = t
-				case *ast.ArrayType:
-					if t.Len != nil {
-						continue
-					}
-					g.sliceTypes[n] = t
-				case *ast.MapType:
-					g.mapTypes[n] = t
-				case *ast.Ident:
-					// Registered by name, resolved at use: scalarKind follows
-					// the chain, so a sibling defined over a type declared
-					// after it (or in a third file) resolves too.
-					g.scalarTypes[n] = t.Name
-				default:
-					continue
-				}
-				// A directive a sibling type carries is for the run whose
-				// input that file is — a strict root there is a root — and
-				// says nothing about this run, where the reaching root's
-				// directives govern its decoder; so it is not reported.
-				g.sibling[n] = true
+			if id, ok := ts.Type.(*ast.Ident); ok {
+				// Registered by name, resolved at use: scalarKind follows
+				// the chain, so a sibling defined over a type declared
+				// after it (or in a third file) resolves too.
+				g.scalarTypes[n] = id.Name
+			} else if !g.register(n, ts.Type) {
+				continue
 			}
+			// A directive a sibling type carries is for the run whose
+			// input that file is — a strict root there is a root — and
+			// says nothing about this run, where the reaching root's
+			// directives govern its decoder; so it is not reported.
+			g.sibling[n] = true
 		}
 	}
 }
@@ -676,18 +587,7 @@ i = end`, dest)
 // qualifiersAgree reports whether sib's encoding/json and time imports use the
 // same names the input file does, adopting them when the input file has none.
 func (g *gen) qualifiersAgree(sib *ast.File) bool {
-	for _, imp := range sib.Imports {
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		name := path[strings.LastIndexByte(path, '/')+1:]
-		if imp.Name != nil {
-			name = imp.Name.Name
-		}
-		if name == "_" || name == "." {
-			continue
-		}
+	for name, path := range imports(sib) {
 		switch path {
 		case "encoding/json":
 			if g.jsonQual != "" && g.jsonQual != name {
@@ -712,28 +612,19 @@ func (g *gen) qualifiersAgree(sib *ast.File) bool {
 // allNamed is every named type the run can reach: the input file's roots in
 // declaration order, then the sibling files' types by name.
 func (g *gen) allNamed() []string {
-	names := slices.Clone(g.order)
-	var sibs []string
-	for n := range g.sibling {
-		sibs = append(sibs, n)
-	}
-	slices.Sort(sibs)
-	return append(names, sibs...)
+	return append(slices.Clone(g.order), slices.Sorted(maps.Keys(g.sibling))...)
 }
 
+// collectQualifiers records how the input file spells encoding/json and time.
+// The generated file is a *sibling* with its own import block, so it must both
+// recognize the schema's qualifier (an aliased `import ej "encoding/json"` makes
+// ej.RawMessage the real thing and json.RawMessage a foreign type) and re-import
+// under that same alias, since every type it emits is printed from the schema's
+// own AST. A blank or dot import contributes no qualifier: `_` names nothing and
+// a dot-imported RawMessage arrives as a bare identifier, which the generator
+// does not resolve.
 func (g *gen) collectQualifiers(file *ast.File) {
-	for _, imp := range file.Imports {
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		name := path[strings.LastIndexByte(path, '/')+1:]
-		if imp.Name != nil {
-			name = imp.Name.Name
-		}
-		if name == "_" || name == "." {
-			continue
-		}
+	for name, path := range imports(file) {
 		switch path {
 		case "encoding/json":
 			g.jsonQual = name
@@ -744,6 +635,28 @@ func (g *gen) collectQualifiers(file *ast.File) {
 		}
 	}
 }
+
+// imports yields the name and path of each package file imports by a usable name.
+func imports(file *ast.File) iter.Seq2[string, string] {
+	return func(yield func(name, path string) bool) {
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			name := lastElem(path)
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			if name != "_" && name != "." && !yield(name, path) {
+				return
+			}
+		}
+	}
+}
+
+// lastElem is an import path's last element, the name a package is assumed to have.
+func lastElem(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
 
 // typeStr renders a type expression as the Go source text the generated file
 // will contain — and, on the way through, records which of the two importable
@@ -867,16 +780,6 @@ func (g *gen) uniq(base string) string {
 	return name
 }
 
-// hasDirective reports whether any of the given doc-comment groups carries the
-// //<name> directive on its own line — e.g. //lightning:compact. Both the type
-// spec's doc and the enclosing GenDecl's doc are checked, so the directive may sit
-// above the type inside a `type (...)` block or above a standalone `type X`.
-//
-// Whitespace anywhere in the directive is ignored: a space after the //, a
-// trailing space, or spaces around the colon are all tolerated, so
-// "//lightning:compact", "// lightning:compact " and "// lightning: compact" are
-// equivalent. strings.Fields splits on any run of whitespace and joining the
-// pieces with "" collapses it all away before the comparison.
 // knownDirectives is the set of //lightning:* directive names the generator
 // understands; anything else in the lightning: namespace is a typo and an error.
 var knownDirectives = map[string]bool{
@@ -890,11 +793,10 @@ var knownDirectives = map[string]bool{
 }
 
 // directiveIn returns the name of the //lightning:* directive a single comment
-// line carries — the part after the colon — normalized the way hasDirective
-// matches: whitespace anywhere is collapsed first, so "//lightning:compact",
-// "// lightning:compact " and "// lightning: compact" are the one directive. A
-// line that merely mentions a directive mid-sentence does not match, since the
-// collapsed text has to *start* with "lightning:".
+// line carries — the part after the colon. Whitespace anywhere is collapsed first,
+// so "//lightning:compact", "// lightning:compact " and "// lightning: compact" are
+// the one directive. A line that merely mentions a directive mid-sentence does not
+// match, since the collapsed text has to *start* with "lightning:".
 func directiveIn(c *ast.Comment) (string, bool) {
 	text := strings.Join(strings.Fields(strings.TrimPrefix(c.Text, "//")), "")
 	return strings.CutPrefix(text, "lightning:")
@@ -930,9 +832,6 @@ func (g *gen) warnf(format string, args ...any) {
 	if g.warned[msg] {
 		return
 	}
-	if g.warned == nil {
-		g.warned = map[string]bool{}
-	}
 	g.warned[msg] = true
 	_, _ = fmt.Fprint(g.warn, msg) // best effort; see the write at the end of generateTo
 }
@@ -945,20 +844,6 @@ func (g *gen) warnDirectives(dirs []string, typeName, reason string) {
 			g.warnf("//lightning:%s on type %s has no effect: %s", dir, typeName, reason)
 		}
 	}
-}
-
-func hasDirective(name string, groups ...*ast.CommentGroup) bool {
-	for _, cg := range groups {
-		if cg == nil {
-			continue
-		}
-		for _, c := range cg.List {
-			if strings.Join(strings.Fields(strings.TrimPrefix(c.Text, "//")), "") == name {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // importPathFor resolves the Go import path of the package that inPath belongs
@@ -1028,19 +913,15 @@ func sanitizeIdent(s string) string {
 	return b.String()
 }
 
-// decFn applies the current per-type prefix to a generated decoder function's
-// name, yielding the system-unique "lightning<ImportPath><Type>decode..." form.
-func (g *gen) decFn(name string) string { return g.prefix + name }
-
-// skipWS returns the statement assigning dst the first non-whitespace index at
-// or after src. In compact mode it becomes a plain dst = src, or nothing when
-// dst and src are identical (the assignment would be a no-op).
-func (g *gen) skipWS(dst, src string) string {
+// skipWS returns the statement setting i to the first non-whitespace index at or
+// after src. In compact mode it becomes a plain i = src, or nothing when src is i.
+func (g *gen) skipWS(src string) string {
+	set := ""
+	if src != "i" {
+		set = "i = " + src
+	}
 	if g.compact {
-		if dst == src {
-			return ""
-		}
-		return dst + " = " + src
+		return set
 	}
 	// Skip inter-token whitespace inline. The 0- and 1-byte cases (a compact
 	// stream, or the single space after a token in lightly-spaced JSON) resolve
@@ -1060,16 +941,12 @@ func (g *gen) skipWS(dst, src string) string {
 	// every i the generated code ever holds. Measured on a Neoverse N2 (2026-09):
 	// 2-3% fewer instructions per decode and 8-10% fewer branches on the object
 	// cases; time citm_catalog -2.7%, twitter_status -1.7%, cloudflare -1.3%.
-	set := ""
-	if dst != src {
-		set = dst + " = " + src + "\n\t"
-	}
-	return fmt.Sprintf(`%[1]sif uint(%[2]s) < uint(len(data)) && data[%[2]s] <= ' ' {
-		%[2]s++
-		if uint(%[2]s) < uint(len(data)) && data[%[2]s] <= ' ' {
-			%[2]s = unstable.SkipWSRun(data, %[2]s+1)
+	return strings.TrimPrefix(set+"\n", "\n") + `if uint(i) < uint(len(data)) && data[i] <= ' ' {
+		i++
+		if uint(i) < uint(len(data)) && data[i] <= ' ' {
+			i = unstable.SkipWSRun(data, i+1)
 		}
-	}`, set, dst)
+	}`
 }
 
 // readKey emits the object-key read with its no-escape fast path written inline,
@@ -1103,46 +980,64 @@ func (g *gen) readKey() string {
 	}`
 }
 
-// cmark and csuf distinguish a decoder's compact, destructive and arena variants
-// from their plain counterparts in, respectively, memo keys and generated function
-// names, so the same type reached from roots with different directive combinations
-// yields a distinct decoder per combination.
-func (g *gen) cmark() string {
-	var m string
-	if g.compact {
-		m += "compact:"
+// csuf distinguishes a decoder's compact, destructive, arena, strict and
+// empty-slice variants from their plain counterpart, in memo keys and in generated
+// function names, so the same type reached from roots with different directive
+// combinations yields a distinct decoder per combination.
+func (g *gen) csuf() string {
+	s := ""
+	for _, v := range []struct {
+		on   bool
+		name string
+	}{
+		{g.compact, "Compact"},
+		{g.destructive, "Destructive"},
+		{g.arena, "Arena"},
+		{g.strict, "Strict"},
+		{g.emptySlice, "EmptySlice"},
+	} {
+		if v.on {
+			s += v.name
+		}
 	}
-	if g.destructive {
-		m += "destructive:"
-	}
-	if g.arena {
-		m += "arena:"
-	}
-	if g.strict {
-		m += "strict:"
-	}
-	if g.emptySlice {
-		m += "emptyslice:"
-	}
-	return m
+	return s
 }
 
-func (g *gen) csuf() string {
-	var s string
-	if g.compact {
-		s += "Compact"
+// reserve returns the name of the decoder that key identifies, and whether the
+// caller still has to generate it. name is its descriptive part, and threads says
+// whether it takes a depth parameter.
+//
+// The memo key and the function name both carry the per-root prefix and the
+// variant (csuf): without them, roots with different directives sharing a type
+// would share one decoder — a plain root could pick up a destructive sibling's
+// in-place unescape, mutating the caller's buffer, or a compact sibling's
+// whitespace rejection — and two files with the same field type would generate
+// colliding top-level names. key must carry every other input to the body.
+//
+// The name is recorded before the body is generated, so recursive types terminate
+// and a recursive call reached on the way sees the right signature.
+func (g *gen) reserve(key, name string, threads bool) (fn string, isNew bool) {
+	key = g.prefix + g.csuf() + ":" + key
+	if fn, ok := g.memo[key]; ok {
+		return fn, false
 	}
-	if g.destructive {
-		s += "Destructive"
+	fn = g.uniq(g.prefix + "decode" + name + g.csuf())
+	g.memo[key] = fn
+	if threads {
+		g.depthFns[fn] = true
 	}
-	if g.arena {
-		s += "Arena"
+	return fn, true
+}
+
+// optSuffix marks the field options a decoder's body depends on, in its memo key
+// and its name.
+func optSuffix(nocopy, lax bool) string {
+	s := ""
+	if nocopy {
+		s = "NoCopy"
 	}
-	if g.strict {
-		s += "Strict"
-	}
-	if g.emptySlice {
-		s += "EmptySlice"
+	if lax {
+		s += "Lax"
 	}
 	return s
 }
@@ -1272,25 +1167,21 @@ func (g *gen) genUnmarshal(name string) string {
 	if g.arena {
 		rootArenaArg = ", &a"
 	}
-	switch {
-	case g.sliceTypes[name] != nil:
-		at := g.sliceTypes[name]
-		fn := g.sliceDecoder(at.Elt, name, nocopy, false, true)
-		// A named slice root of a batched element kind IS the batched reader, so
-		// it takes that kind's arena rather than the struct.
+	switch t := g.types[name].(type) {
+	case *ast.ArrayType:
+		fn := g.sliceDecoder(t.Elt, name, nocopy, false, true)
 		// A named slice root of a batched element kind IS the batched reader, so
 		// it takes that kind's arena, which arenaArgForExpr already spells as an
 		// address (&a.field) and so needs no adjustment for a value receiver.
 		rootSliceArena := rootArenaArg
-		if arg := g.arenaArgForExpr(at); g.arena && arg != g.arenaArg() {
+		if arg := g.arenaArgForExpr(t); g.arena && arg != g.arenaArg() {
 			rootSliceArena = arg
 		}
-		call = fmt.Sprintf("%s((*[]%s)(v), data, i%s%s)", fn, g.typeStr(at.Elt), g.depthArgFor(fn), rootSliceArena)
+		call = fmt.Sprintf("%s((*[]%s)(v), data, i%s%s)", fn, g.typeStr(t.Elt), g.depthArgFor(fn), rootSliceArena)
 		nullReset = "*v = nil\n\t\t"
-	case g.mapTypes[name] != nil:
-		mt := g.mapTypes[name]
-		fn := g.mapDecoder(mt.Key, mt.Value, name, nocopy, false)
-		call = fmt.Sprintf("%s((*map[%s]%s)(v), data, i%s%s)", fn, g.typeStr(mt.Key), g.typeStr(mt.Value), g.depthArgFor(fn), rootArenaArg)
+	case *ast.MapType:
+		fn := g.mapDecoder(t.Key, t.Value, name, nocopy, false)
+		call = fmt.Sprintf("%s((*map[%s]%s)(v), data, i%s%s)", fn, g.typeStr(t.Key), g.typeStr(t.Value), g.depthArgFor(fn), rootArenaArg)
 		nullReset = "*v = nil\n\t\t"
 	default:
 		fn := g.namedStruct(name)
@@ -1331,39 +1222,21 @@ func (g *gen) genUnmarshal(name string) string {
 
 // namedStruct returns (generating on first use) the decoder for a named struct.
 func (g *gen) namedStruct(name string) string {
-	key := g.prefix + g.cmark() + "named:" + name
-	if fn, ok := g.memo[key]; ok {
+	fn, isNew := g.reserve("named:"+name, name, g.threadDepth[name])
+	if !isNew {
 		return fn
 	}
-	// Through g.uniq like every other emitter (anonStruct, valueDecoder,
-	// arrayDecoder, sliceDecoder, mapDecoder), not a bare g.used write: reserving
-	// the name without first READING the reservation set let a named struct take
-	// a name an anonymous struct had already been given — `type Item` plus a
-	// field `Item struct{...}` both wanted decodeItem, and the loser's rename
-	// never happened, so the generator exited 0 having emitted the function
-	// twice. It was order-dependent (uniq renames whichever emitter runs second),
-	// which made a plain field reorder flip a working schema to one that does not
-	// compile.
-	fn := g.uniq(g.decFn("decode" + name + g.csuf()))
-	g.memo[key] = fn // set before body so recursive types terminate
-	// Likewise set before the body: a recursive schema calls back into fn while
-	// fn's own body is still being generated, and that call must spell the same
-	// signature.
-	g.markDepthFn(fn, g.threadDepth[name])
-	g.genStructBody(fn, "*"+name, g.structTypes[name])
+	g.genStructBody(fn, "*"+name, g.structNamed(name))
 	return fn
 }
 
 // anonStruct returns the decoder for an anonymous struct type, named after the
 // field it was first reached through.
 func (g *gen) anonStruct(t *ast.StructType, hint string) string {
-	key := g.prefix + g.cmark() + "anon:" + g.typeStr(t)
-	if fn, ok := g.memo[key]; ok {
+	fn, isNew := g.reserve("anon:"+g.typeStr(t), cap1(hint), g.exprThreadsDepth(t))
+	if !isNew {
 		return fn
 	}
-	fn := g.uniq(g.decFn("decode" + cap1(hint) + g.csuf()))
-	g.memo[key] = fn
-	g.markDepthFn(fn, g.exprThreadsDepth(t))
 	g.genStructBody(fn, "*"+g.typeStr(t), t)
 	return fn
 }
@@ -1375,14 +1248,10 @@ func (g *gen) anonStruct(t *ast.StructType, hint string) string {
 // name, and the pointer-embed allocation guards that must run before the lvalue
 // is usable.
 type fieldInfo struct {
+	tagInfo // the options; keys, not names, is what the field answers to
 	keys    []string
 	dest    string
 	typ     ast.Expr
-	nocopy  bool
-	lax     bool
-	unwrap  bool
-	number  bool
-	readers []string
 	tagged  bool
 	depth   int
 	allocs  []string
@@ -1399,7 +1268,6 @@ type fieldInfo struct {
 func (g *gen) collectFields(st *ast.StructType, prefix string, depth int, allocs []string, seen map[string]bool, out *[]fieldInfo) {
 	for _, f := range st.Fields.List {
 		tag := jsonTag(f.Tag)
-		tagNames, nocopy, lax, unwrap, number := tag.names, tag.nocopy, tag.lax, tag.unwrap, tag.number
 		if len(tag.unknown) > 0 {
 			g.warnTagOptions(tag.unknown, fieldLabel(f))
 		}
@@ -1409,13 +1277,19 @@ func (g *gen) collectFields(st *ast.StructType, prefix string, depth int, allocs
 		if tag.skip {
 			continue
 		}
+		var names []string
+		for _, nm := range f.Names {
+			if ast.IsExported(nm.Name) {
+				names = append(names, nm.Name)
+			}
+		}
 		if len(f.Names) == 0 { // embedded (anonymous) field
 			name := embeddedName(f.Type)
 			if name == "" {
 				g.errs = append(g.errs, fmt.Errorf("unsupported embedded field %s", g.typeStr(f.Type)))
 				continue
 			}
-			if len(tagNames) == 0 && len(tag.readers) == 0 {
+			if len(tag.names) == 0 && len(tag.readers) == 0 {
 				if est, pointee, isPtr, ok := g.embeddedStruct(f.Type); ok {
 					child := allocs
 					if isPtr {
@@ -1441,24 +1315,15 @@ func (g *gen) collectFields(st *ast.StructType, prefix string, depth int, allocs
 				g.errs = append(g.errs, fmt.Errorf("unsupported type %s: a type from another package cannot be embedded (name it as a field to delegate to its UnmarshalJSON)", g.typeStr(f.Type)))
 				continue
 			}
-			keys := tagNames
+			names = []string{name}
+		}
+		for _, name := range names {
+			keys := tag.names
 			if len(keys) == 0 {
 				keys = []string{name}
 			}
-			*out = append(*out, fieldInfo{keys: keys, dest: prefix + name, typ: f.Type,
-				nocopy: nocopy, lax: lax, unwrap: unwrap, number: number, readers: tag.readers, tagged: len(tagNames) > 0, depth: depth, allocs: allocs})
-			continue
-		}
-		for _, nm := range f.Names {
-			if !ast.IsExported(nm.Name) {
-				continue
-			}
-			keys := tagNames
-			if len(keys) == 0 {
-				keys = []string{nm.Name}
-			}
-			*out = append(*out, fieldInfo{keys: keys, dest: prefix + nm.Name, typ: f.Type,
-				nocopy: nocopy, lax: lax, unwrap: unwrap, number: number, readers: tag.readers, tagged: len(tagNames) > 0, depth: depth, allocs: allocs})
+			*out = append(*out, fieldInfo{tagInfo: tag, keys: keys, dest: prefix + name, typ: f.Type,
+				tagged: len(tag.names) > 0, depth: depth, allocs: allocs})
 		}
 	}
 }
@@ -1489,15 +1354,10 @@ func (g *gen) embeddedStruct(expr ast.Expr) (st *ast.StructType, pointee string,
 		isPtr = true
 		e = unparen(star.X)
 	}
-	switch t := e.(type) {
-	case *ast.Ident:
-		if s, found := g.structTypes[t.Name]; found {
-			return s, t.Name, isPtr, true
-		}
-	case *ast.StructType:
-		return t, g.typeStr(t), isPtr, true
+	if st = g.structOf(e); st == nil {
+		return nil, "", false, false
 	}
-	return nil, "", false, false
+	return st, g.typeStr(e), isPtr, true
 }
 
 // fieldArm is one field's dispatch entry: the JSON names it answers to (already
@@ -1595,21 +1455,11 @@ func (g *gen) keyDispatch(arms []fieldArm) string {
 	maxLen := 0
 	for _, a := range arms {
 		for _, k := range a.keys {
-			if len(k) > maxLen {
-				maxLen = len(k)
-			}
+			maxLen = max(maxLen, len(k))
 		}
 	}
 	if maxLen <= maxInlineCmp {
-		var cases strings.Builder
-		for _, a := range arms {
-			quoted := make([]string, len(a.keys))
-			for j, k := range a.keys {
-				quoted[j] = strconv.Quote(k)
-			}
-			fmt.Fprintf(&cases, "\tcase %s:\n%s\n", strings.Join(quoted, ", "), a.code)
-		}
-		return fmt.Sprintf("switch key {\n%s\n\t\tdefault:\n\t\t\t%s\n\t\t}", cases.String(), g.unknownKey())
+		return fmt.Sprintf("switch key {\n%s\n\t\tdefault:\n\t\t\t%s\n\t\t}", keyCases(arms), g.unknownKey())
 	}
 
 	// Group each field's names by length. A field whose names differ in length (a
@@ -1636,14 +1486,7 @@ func (g *gen) keyDispatch(arms []fieldArm) string {
 	for _, l := range lens {
 		fmt.Fprintf(&b, "\t\tcase %d:\n", l)
 		if l <= maxInlineCmp {
-			b.WriteString("\t\t\tswitch key {\n")
-			for _, a := range byLen[l] {
-				quoted := make([]string, len(a.keys))
-				for j, k := range a.keys {
-					quoted[j] = strconv.Quote(k)
-				}
-				fmt.Fprintf(&b, "\t\t\tcase %s:\n%s\n", strings.Join(quoted, ", "), a.code)
-			}
+			b.WriteString("\t\t\tswitch key {\n" + keyCases(byLen[l]))
 			b.WriteString("\t\t\tdefault:\n\t\t\t\tgoto lightningSkipKey\n\t\t\t}\n")
 			continue
 		}
@@ -1666,6 +1509,19 @@ func (g *gen) keyDispatch(arms []fieldArm) string {
 	b.WriteString("\t\tgoto lightningKeyDone\n")
 	b.WriteString("\tlightningSkipKey:\n\t\t{\n\t\t\t" + g.unknownKey() + "\n\t\t}\n")
 	b.WriteString("\tlightningKeyDone:")
+	return b.String()
+}
+
+// keyCases returns the case clauses of a switch over whole keys.
+func keyCases(arms []fieldArm) string {
+	var b strings.Builder
+	for _, a := range arms {
+		quoted := make([]string, len(a.keys))
+		for j, k := range a.keys {
+			quoted[j] = strconv.Quote(k)
+		}
+		fmt.Fprintf(&b, "\tcase %s:\n%s\n", strings.Join(quoted, ", "), a.code)
+	}
 	return b.String()
 }
 
@@ -1704,39 +1560,25 @@ func (g *gen) genStructBody(fn, paramType string, st *ast.StructType) {
 	// single tagged field, otherwise the name is ambiguous. An ambiguous clash
 	// among the struct's own (depth-0) fields is a user error; a deeper one is
 	// dropped silently, as encoding/json does.
-	type cand struct {
-		idx, depth int
-		tagged     bool
+	type claim struct {
+		field int
+		clash bool
 	}
-	byKey := map[string][]cand{}
+	winner := map[string]claim{}
 	for i, f := range fields {
 		for _, k := range f.keys {
-			byKey[k] = append(byKey[k], cand{i, f.depth, f.tagged})
+			w, taken := winner[k]
+			held := fields[w.field]
+			switch {
+			case !taken || f.depth < held.depth || f.depth == held.depth && f.tagged && !held.tagged:
+				winner[k] = claim{field: i}
+			case f.depth == held.depth && f.tagged == held.tagged:
+				winner[k] = claim{w.field, true}
+			}
 		}
 	}
-	winner := map[string]int{}
-	for k, cs := range byKey {
-		min := cs[0].depth
-		for _, c := range cs {
-			if c.depth < min {
-				min = c.depth
-			}
-		}
-		var atMin, taggedAtMin []cand
-		for _, c := range cs {
-			if c.depth == min {
-				atMin = append(atMin, c)
-				if c.tagged {
-					taggedAtMin = append(taggedAtMin, c)
-				}
-			}
-		}
-		switch {
-		case len(atMin) == 1:
-			winner[k] = atMin[0].idx
-		case len(taggedAtMin) == 1:
-			winner[k] = taggedAtMin[0].idx
-		case min == 0:
+	for _, k := range slices.Sorted(maps.Keys(winner)) {
+		if w := winner[k]; w.clash && fields[w.field].depth == 0 {
 			g.errs = append(g.errs, fmt.Errorf("%s: json name %q is mapped more than once", strings.TrimPrefix(paramType, "*"), k))
 		}
 	}
@@ -1747,7 +1589,7 @@ func (g *gen) genStructBody(fn, paramType string, st *ast.StructType) {
 	for i, f := range fields {
 		var won []string
 		for _, k := range f.keys {
-			if w, ok := winner[k]; ok && w == i {
+			if winner[k] == (claim{field: i}) {
 				won = append(won, k)
 			}
 		}
@@ -1786,60 +1628,98 @@ func (g *gen) genStructBody(fn, paramType string, st *ast.StructType) {
 	}
 	dispatch := g.keyDispatch(arms)
 
-	// The loop top is reached only after '{' (first iteration) or after a
-	// comma, and a '}' after a member returns from the post-value check — so a
-	// '}' at the loop top on a non-first iteration is exactly a trailing comma
-	// ({"a":1,}), rejected as encoding/json does. The `first` flag keeps the
-	// loop shape byte-identical to the lenient form otherwise (one register
-	// move per member): a *rotated* loop (closer checked before the loop and
-	// after each member only) measured cloudflare +11% — the wide decoder is
-	// that layout-sensitive — so don't restructure, flag.
-	body := fmt.Sprintf(`func %[1]s(v %[2]s, data []byte, i int%[9]s) (int, error) {
-	%[10]sif uint(i) >= uint(len(data)) {
+	g.emitContainer(container{
+		fn: fn, typ: strings.TrimPrefix(paramType, "*"), param: "v", open: '{', countsLevel: true,
+		member: g.memberHead() + "\n\t\t" + dispatch,
+	})
+}
+
+// container is what differs between the decoders emitContainer writes.
+type container struct {
+	fn, typ     string // the decoder's name and the type it fills
+	param       string // the name of its pointer parameter
+	open        byte   // '{' or '['
+	countsLevel bool   // it is a level of the recursion depth (see depthGuard)
+	nils        bool   // a null sets the value to nil, rather than leaving it alone
+	init        string // statements before the opener is stepped over
+	start       string // statements after it
+	empty       string // statements before the return for an empty container
+	member      string // the decode of one member, from its first byte
+	done        string // statements before any return of a filled container
+}
+
+// emitContainer writes the decoder of an object or array: the null, the opener, and
+// the loop over the members with its separators.
+//
+// The loop top is reached only after the opener (first iteration) or after a comma,
+// and a closer after a member returns from the post-value check, so a closer at the
+// loop top on a later iteration is exactly a trailing comma ({"a":1,}), rejected as
+// encoding/json does. A *rotated* loop (closer checked before the loop and after each
+// member only) measured cloudflare +11%: the wide decoder is that layout-sensitive,
+// so don't restructure, flag.
+func (g *gen) emitContainer(c container) {
+	null, expect := "return unstable.ExpectNull(data, i)", "ErrExpectObject"
+	if c.nils {
+		null = `end, err := unstable.ExpectNull(data, i)
+		if err != nil {
+			return end, err
+		}
+		*out = nil
+		return end, nil`
+	}
+	if c.open == '[' {
+		expect = "ErrExpectArray"
+	}
+	g.decoders = append(g.decoders, fmt.Sprintf(`func %[1]s(%[2]s *%[3]s, data []byte, i int%[4]s) (int, error) {
+	%[5]sif uint(i) >= uint(len(data)) {
 		return i, unstable.ErrTruncated
 	}
 	if data[i] == 'n' {
-		return unstable.ExpectNull(data, i)
+		%[6]s
 	}
-	if data[i] != '{' {
-		return i, unstable.ErrExpectObject
+	if data[i] != '%[7]c' {
+		return i, unstable.%[8]s
 	}
-	i++
-	for first := true; ; first = false {
-		%[4]s
+	%[9]si++
+	%[10]sfor first := true; ; first = false {
+		%[11]s
 		if uint(i) >= uint(len(data)) {
 			return i, unstable.ErrTruncated
 		}
-		if data[i] == '}' {
+		if data[i] == '%[12]c' {
 			if first {
-				return i + 1, nil
+				%[13]s%[14]sreturn i + 1, nil
 			}
 			return i, unstable.ErrInvalidJSON
 		}
-		%[8]s
-		%[5]s
-		if uint(i) >= uint(len(data)) || data[i] != ':' {
-			return i, unstable.ErrExpectColon
-		}
-		%[6]s
+		%[15]s
+		%[11]s
 		if uint(i) >= uint(len(data)) {
 			return i, unstable.ErrTruncated
 		}
-		%[3]s
-		%[7]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == '}' {
-			return i + 1, nil
+		if data[i] == '%[12]c' {
+			%[14]sreturn i + 1, nil
 		}
 		if data[i] != ',' {
 			return i, unstable.ErrInvalidJSON
 		}
 		i++
 	}
-}`, fn, paramType, dispatch, g.skipWS("i", "i"), g.skipWS("i", "ni"), g.skipWS("i", "i+1"), g.skipWS("i", "i"), g.readKey(), g.depthParam(fn)+g.arenaParam(), g.depthGuard(fn))
-	g.decoders = append(g.decoders, body)
+}`, c.fn, c.param, c.typ, g.depthParam(c.fn)+g.arenaParam(), g.depthGuard(c.fn, c.countsLevel), null, c.open, expect,
+		c.init, c.start, g.skipWS("i"), c.open+2, c.empty, c.done, c.member))
+}
+
+// memberHead reads an object member's key and steps to its value.
+func (g *gen) memberHead() string {
+	return g.readKey() + `
+		` + g.skipWS("ni") + `
+		if uint(i) >= uint(len(data)) || data[i] != ':' {
+			return i, unstable.ErrExpectColon
+		}
+		` + g.skipWS("i+1") + `
+		if uint(i) >= uint(len(data)) {
+			return i, unstable.ErrTruncated
+		}`
 }
 
 // field returns the code that decodes a JSON value at data[i] into the Go
@@ -1876,14 +1756,14 @@ func (g *gen) field(dest string, expr ast.Expr, hint string, nocopy, lax bool) s
 
 	case *ast.Ident:
 		if isScalar(t.Name) {
-			return g.scalar(dest, t.Name, nocopy)
+			return g.scalarAs(dest, t.Name, "", nocopy)
 		}
 		if g.unmarshaler[t.Name] {
 			// The type's own method wins over any structural decode, as it
 			// does under encoding/json.
 			return delegate(dest)
 		}
-		if _, ok := g.structTypes[t.Name]; ok {
+		if g.structNamed(t.Name) != nil {
 			// A struct's own field tags govern its nocopy/lax behavior.
 			return g.callDecoder(dest, g.namedStruct(t.Name))
 		}
@@ -1896,20 +1776,20 @@ func (g *gen) field(dest string, expr ast.Expr, hint string, nocopy, lax bool) s
 			// null and nocopy rules are exactly the plain scalar's.
 			return g.scalarAs(dest, kind, t.Name, nocopy)
 		}
-		if at, ok := g.sliceTypes[t.Name]; ok {
+		switch u := g.types[t.Name].(type) {
+		case *ast.ArrayType:
 			// A named slice type as a field decodes through the slice decoder
 			// its element type already has, the destination converted to the
 			// underlying []T that decoder takes — so `type Items []Item` in a
 			// field position costs nothing a `[]Item` field does not.
-			fn := g.sliceDecoder(at.Elt, t.Name, nocopy, lax, false)
-			return g.callDecoderOn(fmt.Sprintf("(*[]%s)(&%s)", g.typeStr(at.Elt), dest), fn, g.arenaArgForExpr(at))
-		}
-		if mt, ok := g.mapTypes[t.Name]; ok {
-			fn := g.mapDecoder(mt.Key, mt.Value, t.Name, nocopy, lax)
+			fn := g.sliceDecoder(u.Elt, t.Name, nocopy, lax, false)
+			return g.callDecoderOn(fmt.Sprintf("(*[]%s)(&%s)", g.typeStr(u.Elt), dest), fn, g.arenaArgForExpr(u))
+		case *ast.MapType:
+			fn := g.mapDecoder(u.Key, u.Value, t.Name, nocopy, lax)
 			if fn == "" {
 				return g.skipEmit()
 			}
-			return g.callDecoderOn(fmt.Sprintf("(*map[%s]%s)(&%s)", g.typeStr(mt.Key), g.typeStr(mt.Value), dest), fn, g.arenaArg())
+			return g.callDecoderOn(fmt.Sprintf("(*map[%s]%s)(&%s)", g.typeStr(u.Key), g.typeStr(u.Value), dest), fn, g.arenaArg())
 		}
 		return g.unsupportedf("unknown type %q for %s", t.Name, dest)
 
@@ -2039,7 +1919,7 @@ func (g *gen) unsupportedf(format string, args ...any) string {
 // only, making json:"n" and json:"n,lax" disagree on {"n":null}; those are
 // guarded. Every other kind already agrees with the scratch — a slice, map,
 // pointer or any is nil'd, json.RawMessage takes the literal "null", and a
-// scalar, json.Number or time.Time stores the zero (nullGuard's documented
+// scalar, json.Number or time.Time stores the zero (readInto's documented
 // divergence) — so those commit unconditionally. See nullAssigns.
 func (g *gen) laxField(dest string, expr ast.Expr, hint string, nocopy bool) string {
 	fn := g.valueDecoder(expr, hint, nocopy, true)
@@ -2080,10 +1960,10 @@ i = end`, g.typeStr(expr), fn, dest, g.depthArgFor(fn), g.arenaArgForExpr(expr),
 // decodes into already holds exactly that, so the commit is unconditional. A
 // nested struct and a fixed-size array are left untouched — also parity, and
 // here the scratch holds a zero the commit must NOT write, so those are guarded.
-// A scalar, json.Number or time.Time stores the zero (see nullGuard: a deliberate
+// A scalar, json.Number or time.Time stores the zero (see readInto: a deliberate
 // divergence, documented in the README), and the lax scratch holds that same
 // zero, so committing it unconditionally is what keeps lax and plain agreeing.
-// Were nullGuard's parity version ever restored, those three kinds would move to
+// Were readInto's parity version ever restored, those three kinds would move to
 // the guarded side here in the same change.
 //
 // A field's *ast.Ident is a scalar (built-in or defined over one), a named
@@ -2099,7 +1979,7 @@ func (g *gen) nullAssigns(expr ast.Expr) bool {
 	case *ast.StructType:
 		return false // a nested struct is left untouched
 	case *ast.Ident:
-		if _, ok := g.structTypes[t.Name]; ok || g.unmarshaler[t.Name] {
+		if g.structNamed(t.Name) != nil || g.unmarshaler[t.Name] {
 			return false // a named nested struct, likewise; a delegated type answers for itself
 		}
 		return true // a scalar stores the zero, and `any` is nil'd
@@ -2119,7 +1999,7 @@ func (g *gen) nullAssigns(expr ast.Expr) bool {
 func (g *gen) valueDecoder(expr ast.Expr, hint string, nocopy, lax bool) string {
 	switch t := unparen(expr).(type) {
 	case *ast.Ident:
-		if _, ok := g.structTypes[t.Name]; ok {
+		if g.structNamed(t.Name) != nil {
 			return g.namedStruct(t.Name)
 		}
 	case *ast.StructType:
@@ -2132,27 +2012,11 @@ func (g *gen) valueDecoder(expr ast.Expr, hint string, nocopy, lax bool) string 
 	case *ast.MapType:
 		return g.mapDecoder(t.Key, t.Value, hint, nocopy, lax)
 	}
-	suffix := ""
-	if nocopy {
-		suffix = "NoCopy"
-	}
-	if lax {
-		suffix += "Lax"
-	}
-	// The memo key and function name carry the per-root prefix and the
-	// compact/destructive/arena marker exactly like every other emitter
-	// (named/anon/array/slice/map): without them, roots with different
-	// directives sharing a lax field type shared one decoder — a plain root
-	// could pick up a destructive sibling's in-place unescape (mutating the
-	// caller's buffer) or a compact sibling's whitespace rejection, and two
-	// files with the same lax field type generated colliding top-level names.
-	key := g.prefix + g.cmark() + "value:" + suffix + ":" + g.typeStr(expr)
-	if fn, ok := g.memo[key]; ok {
+	suffix := optSuffix(nocopy, lax)
+	fn, isNew := g.reserve("value:"+suffix+":"+g.typeStr(expr), g.baseName(expr)+suffix+"Value", g.exprThreadsDepth(expr))
+	if !isNew {
 		return fn
 	}
-	fn := g.uniq(g.decFn("decode" + g.baseName(expr) + suffix + "Value" + g.csuf()))
-	g.memo[key] = fn
-	g.markDepthFn(fn, g.exprThreadsDepth(expr))
 	prevDepth := g.enterBody(fn, false)
 	inner := g.field("(*v)", expr, hint, nocopy, lax)
 	g.depthArg = prevDepth
@@ -2164,8 +2028,77 @@ func (g *gen) valueDecoder(expr ast.Expr, hint string, nocopy, lax bool) string 
 	return fn
 }
 
-// nullGuard assigns a leaf reader's result to dest. It is a seam, not a
-// transformation: an explicit JSON null into a scalar, json.Number or time.Time
+// scalarKind resolves a defined scalar type to the kind it is declared over,
+// following `type A B; type B string` to "string". A cycle (`type A B; type B
+// A` does not compile, but the parser accepts it) ends the walk.
+func (g *gen) scalarKind(name string) (string, bool) {
+	for hops := 0; hops < 64; hops++ {
+		if isScalar(name) {
+			return name, true
+		}
+		u, ok := g.scalarTypes[name]
+		if !ok {
+			return "", false
+		}
+		name = u
+	}
+	return "", false
+}
+
+// underlying follows name through its chain of definitions, in the input file (in
+// any order) or already registered, to the struct, slice or map type it is defined
+// over, or to the identifier of a scalar type; nil where it is none of those.
+func (g *gen) underlying(file *ast.File, name string) ast.Expr {
+	for seen := map[string]bool{}; !seen[name]; {
+		seen[name] = true
+		if t := g.types[name]; t != nil {
+			return t
+		}
+		if isScalar(name) || g.scalarTypes[name] != "" {
+			return ast.NewIdent(name)
+		}
+		t := definition(file, name)
+		id, ok := t.(*ast.Ident)
+		if !ok {
+			return t
+		}
+		name = id.Name
+	}
+	return nil
+}
+
+// definedTypes yields file's type definitions, leaving out aliases and generic
+// types.
+func definedTypes(file *ast.File) iter.Seq[*ast.TypeSpec] {
+	return func(yield func(*ast.TypeSpec) bool) {
+		for _, d := range file.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				if ts, ok := sp.(*ast.TypeSpec); ok && !ts.Assign.IsValid() && ts.TypeParams == nil && !yield(ts) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// definition returns the type expression file defines name as, or nil.
+func definition(file *ast.File, name string) ast.Expr {
+	for ts := range definedTypes(file) {
+		if ts.Name.Name == name {
+			return ts.Type
+		}
+	}
+	return nil
+}
+
+// readInto emits a leaf read: reader(data, i) binds the value to v, and assign
+// stores it.
+//
+// The store is unconditional: an explicit JSON null into a scalar, json.Number or time.Time
 // field STORES THE ZERO VALUE here, which is a deliberate divergence from
 // encoding/json ("unmarshaling a JSON null into any other Go type has no effect
 // on the value") and is documented as such in the README. Every *OrNull reader
@@ -2196,18 +2129,25 @@ func (g *gen) valueDecoder(expr ast.Expr, hint string, nocopy, lax bool) string 
 // "store the zero" coincide there, so it costs every decode to change behavior
 // only for callers who seed or reuse a target AND send explicit nulls. Documented
 // beats paid-for-by-everyone; if that trade is ever revisited, restoring the
-// guard is one line here plus the nullAssigns note in laxField.
+// guard is a change to the assign texts here plus the nullAssigns note in laxField.
 //
 // Composite kinds never reach this: slice, map, pointer and any decoders have
 // their own null arms (all nil'ing, per encoding/json), a fixed-size array and a
 // nested struct are left untouched, and json.RawMessage stores the literal
 // "null". Inside a slice, array or map element the distinction cannot be observed
 // at all, since those decode into a freshly zeroed slot.
-func nullGuard(dest, val string) string {
-	return fmt.Sprintf(`%s = %s`, dest, val)
+func readInto(v, reader, assign string) string {
+	return fmt.Sprintf(`%s, end, err := %s(data, i)
+if err != nil {
+	return end, err
+}
+%s
+i = end`, v, reader, assign)
 }
 
-// scalar emits the read for a leaf field of a builtin kind.
+// scalarAs emits the read for a leaf of the builtin kind name, stored through a
+// conversion to conv when conv is not "" — a defined scalar type's name — so
+// `type Sev string` reads with the string reader and assigns Sev(s).
 //
 // Range behavior differs from encoding/json, deliberately and in the decoder's
 // favor — record it here, where the conversions are emitted, because nothing in
@@ -2231,128 +2171,11 @@ func nullGuard(dest, val string) string {
 // schema-matched producer cannot emit. It is a documented trade, not an
 // oversight: a decoder that must reject out-of-range numbers has to check the
 // decoded field itself.
-func (g *gen) scalar(dest, name string, nocopy bool) string {
-	return g.scalarAs(dest, name, "", nocopy)
-}
-
-// scalarKind resolves a defined scalar type to the kind it is declared over,
-// following `type A B; type B string` to "string". A cycle (`type A B; type B
-// A` does not compile, but the parser accepts it) ends the walk.
-func (g *gen) scalarKind(name string) (string, bool) {
-	for hops := 0; hops < 64; hops++ {
-		if isScalar(name) {
-			return name, true
-		}
-		u, ok := g.scalarTypes[name]
-		if !ok {
-			return "", false
-		}
-		name = u
-	}
-	return "", false
-}
-
-// underlying resolves name to the struct, slice or map type it is defined
-// over — through a chain of definitions, in the input file (in any order)
-// or already registered from a sibling — and nil where it is none of those.
-func (g *gen) underlying(file *ast.File, name string) ast.Expr {
-	seen := map[string]bool{}
-	for !seen[name] {
-		seen[name] = true
-		if st := g.structTypes[name]; st != nil {
-			return st
-		}
-		if at := g.sliceTypes[name]; at != nil {
-			return at
-		}
-		if mt := g.mapTypes[name]; mt != nil {
-			return mt
-		}
-		next := ""
-		for _, d := range file.Decls {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, sp := range gd.Specs {
-				ts, ok := sp.(*ast.TypeSpec)
-				if !ok || ts.Name.Name != name || ts.Assign.IsValid() || ts.TypeParams != nil {
-					continue
-				}
-				switch t := ts.Type.(type) {
-				case *ast.StructType:
-					return t
-				case *ast.ArrayType:
-					if t.Len == nil {
-						return t
-					}
-					return nil
-				case *ast.MapType:
-					return t
-				case *ast.Ident:
-					next = t.Name
-				default:
-					return nil
-				}
-			}
-		}
-		if next == "" {
-			return nil
-		}
-		name = next
-	}
-	return nil
-}
-
-// declaresScalar reports whether file declares name as a type whose underlying
-// type is (transitively) a scalar kind — the forward-reference case the
-// collection loop meets when `type A B` precedes `type B string`.
-func (g *gen) declaresScalar(file *ast.File, name string) bool {
-	seen := map[string]bool{}
-	for !seen[name] {
-		seen[name] = true
-		next := ""
-		for _, d := range file.Decls {
-			gd, ok := d.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, sp := range gd.Specs {
-				ts, ok := sp.(*ast.TypeSpec)
-				if !ok || ts.Name.Name != name || ts.Assign.IsValid() || ts.TypeParams != nil {
-					continue
-				}
-				id, ok := ts.Type.(*ast.Ident)
-				if !ok {
-					return false
-				}
-				if isScalar(id.Name) {
-					return true
-				}
-				next = id.Name
-			}
-		}
-		if next == "" {
-			return false
-		}
-		name = next
-	}
-	return false
-}
-
-// scalarAs is scalar with the value stored through a conversion to conv when
-// conv is not "" — a defined scalar type's name — so `type Sev string` reads
-// with the string reader and assigns Sev(s).
 func (g *gen) scalarAs(dest, name, conv string, nocopy bool) string {
-	wrap := func(val string) string {
-		if conv == "" {
-			return val
-		}
-		return conv + "(" + val + ")"
-	}
+	var v, reader, read string // the value's name, its reader, and the type that returns
 	switch {
 	case name == "string":
-		reader := "unstable.ReadStringOrNull"
+		v, reader, read = "s", "unstable.ReadStringOrNull", "string"
 		if nocopy {
 			reader = "unstable.ReadStringNoCopyOrNull"
 			if g.destructive {
@@ -2361,61 +2184,37 @@ func (g *gen) scalarAs(dest, name, conv string, nocopy bool) string {
 				reader = "unstable.ReadStringDestructiveOrNull"
 			}
 		}
-		return fmt.Sprintf(`s, end, err := %s(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, reader, nullGuard(dest, wrap("s")))
-
 	case name == "bool":
-		return fmt.Sprintf(`b, end, err := unstable.ReadBoolOrNull(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, nullGuard(dest, wrap("b")))
-
+		v, reader, read = "b", "unstable.ReadBoolOrNull", "bool"
 	case name == "float32" || name == "float64":
-		val := "f"
-		if name == "float32" {
-			val = "float32(f)"
-		}
-		return fmt.Sprintf(`f, end, err := unstable.ReadFloat64OrNull(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, nullGuard(dest, wrap(val)))
-
+		v, reader, read = "f", "unstable.ReadFloat64OrNull", "float64"
 	case intKinds[name]:
-		val := "n"
-		if name != "int64" {
-			val = name + "(n)"
-		}
-		return fmt.Sprintf(`n, end, err := unstable.ReadInt64OrNull(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, nullGuard(dest, wrap(val)))
-
+		v, reader, read = "n", "unstable.ReadInt64OrNull", "int64"
 	case uintKinds[name]:
-		val := "n"
-		if name != "uint64" {
-			val = name + "(n)"
-		}
-		return fmt.Sprintf(`n, end, err := unstable.ReadUint64OrNull(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, nullGuard(dest, wrap(val)))
+		v, reader, read = "n", "unstable.ReadUint64OrNull", "uint64"
+	default:
+		// Defensive: every caller gates on isScalar, so this fires only if isScalar
+		// and this switch drift apart. Routed through the error accumulator so the
+		// user gets the uniform "unsupported type" diagnostic, not a stack trace.
+		return g.unsupportedf("internal: scalar kind %q not handled for %s", name, dest)
 	}
-	// Defensive: every caller gates on isScalar, so this fires only if isScalar
-	// and the switch above drift apart. Routed through the error accumulator so
-	// the user gets the uniform "unsupported type" diagnostic, not a stack trace.
-	return g.unsupportedf("internal: scalar kind %q not handled for %s", name, dest)
+	return readInto(v, reader, dest+" = "+convert(conv, convertFrom(read, name, v)))
+}
+
+// convert returns v converted to typ, or v itself when typ is "".
+func convert(typ, v string) string {
+	if typ == "" {
+		return v
+	}
+	return typ + "(" + v + ")"
+}
+
+// convertFrom is convert for a v that already has type from.
+func convertFrom(from, typ, v string) string {
+	if from == typ {
+		return v
+	}
+	return convert(typ, v)
 }
 
 // rawMessage emits the read for a json.RawMessage field: the value's span is
@@ -2464,12 +2263,7 @@ func (g *gen) numberRead(dest string, nocopy bool) string {
 		reader = "unstable.ReadNumberNoCopyOrNull"
 	}
 	g.needJSON = true
-	return fmt.Sprintf(`s, end, err := %s(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, reader, nullGuard(dest, g.jsonQual+".Number(s)"))
+	return readInto("s", reader, dest+" = "+g.jsonQual+".Number(s)")
 }
 
 func (g *gen) timeRead(dest string, lax bool) string {
@@ -2478,12 +2272,7 @@ func (g *gen) timeRead(dest string, lax bool) string {
 		// lax accepts RFC 3339 (with 'T' or space) and numeric Unix timestamps.
 		reader = "unstable.ReadTimeLaxOrNull"
 	}
-	return fmt.Sprintf(`t, end, err := %s(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, reader, nullGuard(dest, "t"))
+	return readInto("t", reader, dest+" = t")
 }
 
 // isAny reports whether expr is the empty interface under any spelling.
@@ -2500,38 +2289,29 @@ func (g *gen) isAny(expr ast.Expr) bool {
 // anyValueNumber is anyValue for a ",number" field: the dynamic decode keeps
 // every number as a json.Number, as encoding/json's UseNumber does.
 func (g *gen) anyValueNumber(dest string) string {
-	decode := "unstable.DecodeValueNumber"
-	if g.compact {
-		decode = "unstable.DecodeValueNumberCompact"
-	}
-	return fmt.Sprintf(`val, end, err := %s(data, i)
-if err != nil {
-	return end, err
+	return g.readAny(dest, "unstable.DecodeValueNumber")
 }
-%s
-i = end`, decode, assignValue(dest, "val"))
+
+// anyReader names the variant of a dynamic slice or map reader for this root.
+func (g *gen) anyReader(name string) string {
+	if g.compact {
+		return name + "Compact"
+	}
+	return name
 }
 
 func (g *gen) anyValue(dest string) string {
-	decode := "unstable.DecodeValue"
-	if g.compact {
-		decode = "unstable.DecodeValueCompact"
-	}
-	return fmt.Sprintf(`val, end, err := %s(data, i)
-if err != nil {
-	return end, err
-}
-%s
-i = end`, decode, assignValue(dest, "val"))
+	return g.readAny(dest, "unstable.DecodeValue")
 }
 
-// A map's dynamic value is already named val. Its short declaration reuses
-// that local, so emitting val = val afterwards is redundant and fails go vet.
-func assignValue(dest, value string) string {
-	if dest == value {
-		return ""
+func (g *gen) readAny(dest, reader string) string {
+	assign := dest + " = val"
+	if dest == "val" {
+		// A map's dynamic value is already named val. Its short declaration
+		// reuses that local, so val = val would be redundant and fail go vet.
+		assign = ""
 	}
-	return dest + " = " + value
+	return readInto("val", g.anyReader(reader), assign)
 }
 
 // customReader calls a field's reader without measuring or copying its JSON
@@ -2586,12 +2366,7 @@ if err != nil {
 }
 i = end`, reader, dest)
 	}
-	return fmt.Sprintf(`val, end, err := %s(data, i)
-if err != nil {
-	return end, err
-}
-%s = val
-i = end`, reader, dest)
+	return readInto("val", reader, dest+" = val")
 }
 
 func (g *gen) skipEmit() string {
@@ -2653,21 +2428,12 @@ i = bend`, inner)
 // the leading elements, leave a short JSON array's tail zero, drop a long JSON
 // array's extras — and, like it, leaves the array untouched on a JSON null.
 func (g *gen) arrayDecoder(t *ast.ArrayType, hint string, nocopy, lax bool) string {
-	suffix := ""
-	if nocopy {
-		suffix = "NoCopy"
-	}
-	if lax {
-		suffix += "Lax"
-	}
+	suffix := optSuffix(nocopy, lax)
 	arrType := g.typeStr(t)
-	key := g.prefix + g.cmark() + "array:" + suffix + ":" + arrType
-	if fn, ok := g.memo[key]; ok {
+	fn, isNew := g.reserve("array:"+suffix+":"+arrType, cap1(hint)+suffix+"Array", g.exprThreadsDepth(t.Elt))
+	if !isNew {
 		return fn
 	}
-	fn := g.uniq(g.decFn("decode" + cap1(hint) + suffix + "Array" + g.csuf()))
-	g.memo[key] = fn
-	g.markDepthFn(fn, g.exprThreadsDepth(t.Elt))
 	// A bare float64/int/uint element routes to the batched pkg/unstable reader
 	// even when the array is reached through a decoder function (a lax field's
 	// scratch decode) rather than field's inline emission — one call per array
@@ -2684,34 +2450,12 @@ func (g *gen) arrayDecoder(t *ast.ArrayType, hint string, nocopy, lax bool) stri
 	prevDepth := g.enterBody(fn, countsLevel)
 	elem := g.field("(*out)[idx]", t.Elt, hint, nocopy, lax)
 	g.depthArg = prevDepth
-	// Trailing commas are rejected by the first-iteration flag, as in
-	// genStructBody.
-	body := fmt.Sprintf(`func %[1]s(out *%[2]s, data []byte, i int%[5]s) (int, error) {
-	%[6]sif uint(i) >= uint(len(data)) {
-		return i, unstable.ErrTruncated
-	}
-	if data[i] == 'n' {
-		return unstable.ExpectNull(data, i)
-	}
-	if data[i] != '[' {
-		return i, unstable.ErrExpectArray
-	}
-	*out = %[2]s{}
-	i++
-	idx := 0
-	for first := true; ; first = false {
-		%[3]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == ']' {
-			if first {
-				return i + 1, nil
-			}
-			return i, unstable.ErrInvalidJSON
-		}
-		if idx < len(out) {
-			%[4]s
+	g.emitContainer(container{
+		fn: fn, typ: arrType, param: "out", open: '[', countsLevel: countsLevel,
+		init:  "*out = " + arrType + "{}\n\t",
+		start: "idx := 0\n\t",
+		member: `if idx < len(out) {
+			` + elem + `
 		} else {
 			end, err := unstable.SkipValue(data, i)
 			if err != nil {
@@ -2719,49 +2463,44 @@ func (g *gen) arrayDecoder(t *ast.ArrayType, hint string, nocopy, lax bool) stri
 			}
 			i = end
 		}
-		idx++
-		%[3]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == ']' {
-			return i + 1, nil
-		}
-		if data[i] != ',' {
-			return i, unstable.ErrInvalidJSON
-		}
-		i++
-	}
-}`, fn, arrType, g.skipWS("i", "i"), elem, g.depthParam(fn)+g.arenaParam(), g.levelGuard(fn, countsLevel))
-	g.decoders = append(g.decoders, body)
+		idx++`,
+	})
 	return fn
 }
 
 // batchSliceFn returns the pkg/unstable batched reader that decodes a whole
 // []T in one call when T is a bare float64/int/uint kind, or "" when the
 // element needs a generated loop. The batched readers keep the element loop
-// next to the private scanFloat / inlined SWAR digit parse, so each number
+// in the same package as the number readers, so each number
 // costs at most one call instead of the generated loop's per-element reader
 // call; presize (CountArrayScalars) and null handling live inside them, and
 // nocopy/lax are no-ops for these element kinds. The generic Int/Uint readers
 // infer T from the *[]T argument, so no instantiation is spelled.
 func batchSliceFn(elt ast.Expr) string {
-	id, ok := unparen(elt).(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	switch {
-	case id.Name == "float64":
-		return "unstable.DecodeFloat64Slice"
-	case intKinds[id.Name]:
-		return "unstable.DecodeIntSlice"
-	case id.Name == "byte" || id.Name == "uint8":
+	if id, ok := unparen(elt).(*ast.Ident); ok && (id.Name == "byte" || id.Name == "uint8") {
 		// []byte follows encoding/json: a base64 string or a numeric array.
 		// Fixed-size [N]byte stays numeric-only (batchArrayFn), also like the
 		// stdlib.
 		return "unstable.DecodeByteSlice"
+	}
+	if kind := batchKind(elt); kind != "" {
+		return "unstable.Decode" + kind + "Slice"
+	}
+	return ""
+}
+
+// batchKind names the batched readers' family for elt, or "" when it has none.
+func batchKind(elt ast.Expr) string {
+	id, ok := unparen(elt).(*ast.Ident)
+	switch {
+	case !ok:
+		return ""
+	case id.Name == "float64":
+		return "Float64"
+	case intKinds[id.Name]:
+		return "Int"
 	case uintKinds[id.Name]:
-		return "unstable.DecodeUintSlice"
+		return "Uint"
 	}
 	return ""
 }
@@ -2774,11 +2513,8 @@ func isFloatPoint(elt ast.Expr) bool {
 	if !ok || t.Len == nil {
 		return false
 	}
-	if _, ok := t.Len.(*ast.BasicLit); !ok {
-		return false
-	}
-	id, ok := unparen(t.Elt).(*ast.Ident)
-	return ok && id.Name == "float64"
+	_, literal := t.Len.(*ast.BasicLit)
+	return literal && batchKind(t.Elt) == "Float64"
 }
 
 // batchArrayFn is batchSliceFn for a fixed-size array element ([N]float64
@@ -2786,17 +2522,8 @@ func isFloatPoint(elt ast.Expr) bool {
 // (dest[:]) and zeroes/fills/skips exactly as the generated fixed-array
 // decoder did.
 func batchArrayFn(elt ast.Expr) string {
-	id, ok := unparen(elt).(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	switch {
-	case id.Name == "float64":
-		return "unstable.DecodeFloat64Array"
-	case intKinds[id.Name]:
-		return "unstable.DecodeIntArray"
-	case uintKinds[id.Name]:
-		return "unstable.DecodeUintArray"
+	if kind := batchKind(elt); kind != "" {
+		return "unstable.Decode" + kind + "Array"
 	}
 	return ""
 }
@@ -2835,14 +2562,13 @@ func (g *gen) sliceDecoder(elt ast.Expr, hint string, nocopy, lax, root bool) st
 		}
 		return g.batchSliceDecoder(elt, fn)
 	}
-	suffix := ""
-	if nocopy {
-		suffix = "NoCopy"
+	if g.isAny(elt) && !g.arena {
+		// One dynamic decode for the array instead of one per element (see
+		// unstable.DecodeAnySlice). As above, not under //lightning:arena.
+		return g.batchSliceDecoder(elt, g.anyReader("unstable.DecodeAnySlice"))
 	}
-	if lax {
-		suffix += "Lax"
-	}
-	key := g.prefix + g.cmark() + "slice:" + suffix + ":" + g.typeStr(elt)
+	suffix := optSuffix(nocopy, lax)
+	key := "slice:" + suffix + ":" + g.typeStr(elt)
 	if root {
 		// A named slice root's decoder grows by progress extrapolation (see the
 		// presize == "" branch below), which is only sound where the array is
@@ -2851,17 +2577,14 @@ func (g *gen) sliceDecoder(elt ast.Expr, hint string, nocopy, lax, root bool) st
 		// must keep the flat-2x growth.
 		key = "root:" + key
 	}
-	if fn, ok := g.memo[key]; ok {
+	name := g.baseName(elt) + suffix + "Slice"
+	if g.structOf(elt) != nil {
+		name = cap1(hint) + suffix
+	}
+	fn, isNew := g.reserve(key, name, g.exprThreadsDepth(elt))
+	if !isNew {
 		return fn
 	}
-	var fn string
-	if g.isStruct(elt) {
-		fn = g.uniq(g.decFn("decode" + cap1(hint) + suffix + g.csuf()))
-	} else {
-		fn = g.uniq(g.decFn("decode" + g.baseName(elt) + suffix + "Slice" + g.csuf()))
-	}
-	g.memo[key] = fn
-	g.markDepthFn(fn, g.exprThreadsDepth(elt))
 	eltStr := g.typeStr(elt)
 	countsLevel := g.elemCountsLevel(elt)
 	prevDepth := g.enterBody(fn, countsLevel)
@@ -2936,9 +2659,6 @@ func (g *gen) sliceDecoder(elt ast.Expr, hint string, nocopy, lax, root bool) st
 			*out = append(*out, zero)
 		}`, eltStr, growCall)
 	}
-	// Trailing commas ([1,]) are rejected by the first-iteration flag, as in
-	// genStructBody (see there — a rotated loop regressed cloudflare +11%).
-	//
 	// The guarded [:0] reset below: decoding an array into a slice replaces its
 	// contents rather than appending to them, matching encoding/json ("Unmarshal
 	// resets the slice length to zero and then appends each element"). The backing
@@ -2956,52 +2676,15 @@ func (g *gen) sliceDecoder(elt ast.Expr, hint string, nocopy, lax, root bool) st
 		// their usual behavior, and a reused slice keeps its capacity.
 		empty = fmt.Sprintf("if *out == nil { *out = []%s{} }\n", eltStr)
 	}
-	body := fmt.Sprintf(`func %[1]s(out *[]%[2]s, data []byte, i int%[7]s) (int, error) {
-	%[8]sif uint(i) >= uint(len(data)) {
-		return i, unstable.ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := unstable.ExpectNull(data, i)
-		if err != nil {
-			return end, err
-		}
-		*out = nil
-		return end, nil
-	}
-	if data[i] != '[' {
-		return i, unstable.ErrExpectArray
-	}
-	if len(*out) != 0 {
+	g.emitContainer(container{
+		fn: fn, typ: "[]" + eltStr, param: "out", open: '[', countsLevel: countsLevel, nils: true,
+		init: `if len(*out) != 0 {
 		*out = (*out)[:0]
 	}
-%[4]s	i++
-	for first := true; ; first = false {
-		%[5]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == ']' {
-			if first {
-				%[9]sreturn i + 1, nil
-			}
-			return i, unstable.ErrInvalidJSON
-		}
-		%[6]s
-		%[3]s
-		%[5]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == ']' {
-			return i + 1, nil
-		}
-		if data[i] != ',' {
-			return i, unstable.ErrInvalidJSON
-		}
-		i++
-	}
-}`, fn, eltStr, inner, presize, g.skipWS("i", "i"), grow, g.depthParam(fn)+g.arenaParam(), g.levelGuard(fn, countsLevel), empty)
-	g.decoders = append(g.decoders, body)
+` + presize,
+		empty:  empty,
+		member: grow + "\n\t\t" + inner,
+	})
 	return fn
 }
 
@@ -3014,12 +2697,10 @@ func (g *gen) batchSliceDecoder(elt ast.Expr, reader string) string {
 		return reader
 	}
 	eltStr := g.typeStr(elt)
-	key := g.prefix + g.cmark() + "batchslice:" + eltStr
-	if fn, ok := g.memo[key]; ok {
+	fn, isNew := g.reserve("batchslice:"+eltStr, g.baseName(elt)+"Slice", false)
+	if !isNew {
 		return fn
 	}
-	fn := g.uniq(g.decFn("decode" + g.baseName(elt) + "Slice" + g.csuf()))
-	g.memo[key] = fn
 	param, arg := "", ""
 	if g.arena {
 		param = ", a *unstable.Arena[" + eltStr + "]"
@@ -3048,49 +2729,34 @@ func (g *gen) batchSliceDecoder(elt ast.Expr, reader string) string {
 func (g *gen) slicePresize(elt ast.Expr, eltStr string) string {
 	counter := ""
 	switch t := unparen(elt).(type) {
-	case *ast.Ident:
+	case *ast.Ident, *ast.StructType:
+		id, _ := t.(*ast.Ident)
+		st := g.structOf(elt)
+		// Presize a slice of structs, named or anonymous, only when each element is
+		// cheap to skip — a flat record of scalars and strings, like a Cloudflare
+		// log line. If an element nests a slice, array, map, or interface (the
+		// citm_catalog performances → seatCategories → areas tree, or a citylots
+		// Feature whose geometry holds a [][][]float64), the CountArrayElements scan
+		// that sizes the slice must descend through every element's whole subtree —
+		// which the decoder then walks again — costing far more than the
+		// reallocations presize avoids. There, let the slice append instead.
 		switch {
-		case t.Name == "bool" || t.Name == "float32" || t.Name == "float64" ||
-			intKinds[t.Name] || uintKinds[t.Name]:
-			counter = "unstable.CountArrayScalars"
-		case t.Name == "string":
+		case id != nil && id.Name == "string":
 			counter = "unstable.CountArrayElements"
-		default:
-			// A *named* struct element gets the same presize decision as the
-			// equivalent anonymous struct below; without this a schema that
-			// names a shared record type (a FHIR coding, say) silently lost
-			// the CountArrayObjects/CountArrayElements presize its inline twin
-			// receives.
-			if st, ok := g.structTypes[t.Name]; ok {
-				switch {
-				case isFlatScalarStringStruct(st):
-					counter = "unstable.CountArrayObjects"
-				case g.structSkipIsCheap(st):
-					counter = "unstable.CountArrayElements"
-				}
-			}
-		}
-		// Presize a slice of structs only when each element is cheap to skip — a
-		// flat record of scalars and strings, like a Cloudflare log line. If an
-		// element nests a slice, array, map, or interface (the citm_catalog
-		// performances → seatCategories → areas tree, or a citylots Feature whose
-		// geometry holds a [][][]float64), the CountArrayElements scan that sizes
-		// the slice must descend through every element's whole subtree — which the
-		// decoder then walks again — costing far more than the reallocations
-		// presize avoids. There, let the slice append instead.
-	case *ast.StructType:
-		switch {
-		case isFlatScalarStringStruct(t):
+		case id != nil && isScalar(id.Name):
+			counter = "unstable.CountArrayScalars"
+		case st == nil:
+		case isFlatScalarStringStruct(st):
 			// A flat struct of only number/bool/string fields has no '[', ']' or
 			// nested '{' of its own, so its array is sized by the cheap
 			// CountArrayObjects (find ']', count '{') instead of a SkipValue per
 			// element. Exact for number/bool fields (citm price entries); for string
 			// fields it is a presize hint — a '['/']'/'{' inside a string value can
 			// mis-size the slice but never misdecodes — which avoids the per-element
-			// skipObject that dominates arrays of small {name,version}-style records
+			// skipContainer that dominates arrays of small {name,version}-style records
 			// (update_center dependencies/developers, apache_builds jobs).
 			counter = "unstable.CountArrayObjects"
-		case g.structSkipIsCheap(t):
+		case g.structSkipIsCheap(st):
 			counter = "unstable.CountArrayElements"
 		}
 	case *ast.MapType:
@@ -3149,91 +2815,41 @@ func (g *gen) slicePresize(elt ast.Expr, eltStr string) string {
 
 func (g *gen) mapDecoder(keyExpr, valExpr ast.Expr, hint string, nocopy, lax bool) string {
 	keyStr := g.typeStr(keyExpr)
+	if keyStr == "string" && g.isAny(valExpr) && !nocopy && !g.arena {
+		// One dynamic decode for the object instead of one per member. Under
+		// nocopy the generated loop stays: its keys alias the input, where
+		// this reader's are copies.
+		return g.anyReader("unstable.DecodeAnyMap")
+	}
 	keyAssign, ok := g.mapKeyAssign(keyStr, nocopy)
 	if !ok {
 		g.errs = append(g.errs, fmt.Errorf("unsupported map key type %s for %s", keyStr, hint))
 		return ""
 	}
-	suffix := ""
-	if nocopy {
-		suffix = "NoCopy"
-	}
-	if lax {
-		suffix += "Lax"
-	}
-	key := g.prefix + g.cmark() + "map:" + suffix + ":" + keyStr + ":" + g.typeStr(valExpr)
-	if fn, ok := g.memo[key]; ok {
+	suffix := optSuffix(nocopy, lax)
+	fn, isNew := g.reserve("map:"+suffix+":"+keyStr+":"+g.typeStr(valExpr), cap1(hint)+suffix+"Map", g.exprThreadsDepth(valExpr))
+	if !isNew {
 		return fn
 	}
-	fn := g.uniq(g.decFn("decode" + cap1(hint) + suffix + "Map" + g.csuf()))
-	g.memo[key] = fn
-	g.markDepthFn(fn, g.exprThreadsDepth(valExpr))
 	valStr := g.typeStr(valExpr)
 	countsLevel := g.elemCountsLevel(valExpr)
 	prevDepth := g.enterBody(fn, countsLevel)
 	inner := g.field("val", valExpr, hint+"Value", nocopy, lax)
 	g.depthArg = prevDepth
-	// Trailing commas are rejected by the first-iteration flag, as in
-	// genStructBody.
-	body := fmt.Sprintf(`func %[1]s(out *map[%[10]s]%[2]s, data []byte, i int%[9]s) (int, error) {
-	%[11]sif uint(i) >= uint(len(data)) {
-		return i, unstable.ErrTruncated
-	}
-	if data[i] == 'n' {
-		end, err := unstable.ExpectNull(data, i)
-		if err != nil {
-			return end, err
-		}
-		*out = nil
-		return end, nil
-	}
-	if data[i] != '{' {
-		return i, unstable.ErrExpectObject
-	}
-	i++
-	m := *out
+	mapType := "map[" + keyStr + "]" + valStr
+	g.emitContainer(container{
+		fn: fn, typ: mapType, param: "out", open: '{', countsLevel: countsLevel, nils: true,
+		start: `m := *out
 	if m == nil {
-		m = make(map[%[10]s]%[2]s)
+		m = make(` + mapType + `)
 	}
-	for first := true; ; first = false {
-		%[4]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == '}' {
-			if first {
-				*out = m
-				return i + 1, nil
-			}
-			return i, unstable.ErrInvalidJSON
-		}
-		%[7]s
-		%[5]s
-		if uint(i) >= uint(len(data)) || data[i] != ':' {
-			return i, unstable.ErrExpectColon
-		}
-		%[6]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		var val %[2]s
-		%[3]s
-		%[8]s
-		%[4]s
-		if uint(i) >= uint(len(data)) {
-			return i, unstable.ErrTruncated
-		}
-		if data[i] == '}' {
-			*out = m
-			return i + 1, nil
-		}
-		if data[i] != ',' {
-			return i, unstable.ErrInvalidJSON
-		}
-		i++
-	}
-}`, fn, valStr, inner, g.skipWS("i", "i"), g.skipWS("i", "ni"), g.skipWS("i", "i+1"), g.readKey(), keyAssign, g.depthParam(fn)+g.arenaParam(), keyStr, g.levelGuard(fn, countsLevel))
-	g.decoders = append(g.decoders, body)
+	`,
+		member: g.memberHead() + `
+		var val ` + valStr + `
+		` + inner + `
+		` + keyAssign,
+		done: "*out = m\n\t\t\t",
+	})
 	return fn
 }
 
@@ -3252,12 +2868,8 @@ func (g *gen) mapKeyAssign(keyStr string, nocopy bool) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	conv := func(v string) string {
-		if keyStr == kind {
-			return v
-		}
-		return keyStr + "(" + v + ")"
-	}
+	conv := func(v string) string { return convertFrom(kind, keyStr, v) }
+	var parser, read string
 	switch {
 	case kind == "string":
 		if nocopy {
@@ -3265,40 +2877,28 @@ func (g *gen) mapKeyAssign(keyStr string, nocopy bool) (string, bool) {
 		}
 		return "m[" + conv("string([]byte(key))") + "] = val", true
 	case intKinds[kind]:
-		v := "kn"
-		if kind != "int64" {
-			v = kind + "(kn)"
-		}
-		return `kn, kerr := unstable.ParseInt([]byte(key))
-		if kerr != nil {
-			return i, unstable.ErrBadNumber
-		}
-		m[` + conv(v) + `] = val`, true
+		parser, read = "unstable.ParseInt", "int64"
 	case uintKinds[kind]:
-		v := "kn"
-		if kind != "uint64" {
-			v = kind + "(kn)"
-		}
-		return `kn, kerr := unstable.ParseUint([]byte(key))
+		parser, read = "unstable.ParseUint", "uint64"
+	default:
+		return "", false
+	}
+	return `kn, kerr := ` + parser + `([]byte(key))
 		if kerr != nil {
 			return i, unstable.ErrBadNumber
 		}
-		m[` + conv(v) + `] = val`, true
-	}
-	return "", false
+		m[` + conv(convertFrom(read, kind, "kn")) + `] = val`, true
 }
 
-func (g *gen) isStruct(expr ast.Expr) bool {
-	switch t := expr.(type) {
-	case *ast.ParenExpr:
-		return g.isStruct(t.X)
+// structOf returns the struct type expr is or names, or nil.
+func (g *gen) structOf(expr ast.Expr) *ast.StructType {
+	switch t := unparen(expr).(type) {
 	case *ast.StructType:
-		return true
+		return t
 	case *ast.Ident:
-		_, ok := g.structTypes[t.Name]
-		return ok
+		return g.structNamed(t.Name)
 	}
-	return false
+	return nil
 }
 
 // structSkipIsCheap reports whether skipping a JSON value of expr (transitively,
@@ -3336,7 +2936,7 @@ func (g *gen) structSkipIsCheapSeen(expr ast.Expr, seen map[string]bool) bool {
 			return true // recursive type already being walked; don't recount
 		}
 		seen[t.Name] = true
-		if st, ok := g.structTypes[t.Name]; ok {
+		if st := g.structNamed(t.Name); st != nil {
 			return g.structSkipIsCheapSeen(st, seen)
 		}
 		return true // a scalar named type (int, string, ...)
@@ -3362,7 +2962,7 @@ func (g *gen) structSkipIsCheapSeen(expr ast.Expr, seen map[string]bool) bool {
 // nobody feels — the same trade slicePresize already refuses for these rings
 // by not counting them at all.
 //
-// A named type resolves through g.structTypes / g.scalarTypes; anything it
+// A named type resolves through g.types / g.scalarTypes; anything it
 // cannot see (a foreign selector type other than the three known ones) is
 // assumed to contain pointers, since that is the answer that leaves the
 // estimate free to decide.
@@ -3372,46 +2972,28 @@ func (g *gen) eltHasPointers(expr ast.Expr) bool {
 
 func (g *gen) eltHasPointersSeen(expr ast.Expr, seen map[string]bool) bool {
 	switch t := unparen(expr).(type) {
-	case *ast.StarExpr, *ast.MapType, *ast.InterfaceType, *ast.ChanType, *ast.FuncType:
-		return true
 	case *ast.ArrayType:
-		if t.Len == nil {
-			return true // a slice header carries a pointer
-		}
-		return g.eltHasPointersSeen(t.Elt, seen)
+		// A slice header carries a pointer.
+		return t.Len == nil || g.eltHasPointersSeen(t.Elt, seen)
 	case *ast.StructType:
-		for _, f := range t.Fields.List {
-			if g.eltHasPointersSeen(f.Type, seen) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(t.Fields.List, func(f *ast.Field) bool { return g.eltHasPointersSeen(f.Type, seen) })
 	case *ast.Ident:
-		if t.Name == "string" || t.Name == "any" {
-			return true
+		if k, ok := g.scalarKind(t.Name); ok {
+			return k == "string"
 		}
-		if intKinds[t.Name] || uintKinds[t.Name] || t.Name == "bool" ||
-			t.Name == "float32" || t.Name == "float64" || t.Name == "error" {
-			return t.Name == "error"
+		st := g.structNamed(t.Name)
+		if st == nil {
+			return true // any, error, a named slice or map, or a name it cannot see
 		}
 		if seen[t.Name] {
 			return false // already being walked; the cycle adds nothing new
 		}
 		seen[t.Name] = true
-		if st, ok := g.structTypes[t.Name]; ok {
-			return g.eltHasPointersSeen(st, seen)
-		}
-		if k, ok := g.scalarKind(t.Name); ok {
-			return k == "string"
-		}
-		return true
-	case *ast.SelectorExpr:
-		// json.Number is a string, json.RawMessage a slice and time.Time
-		// carries a *Location; a foreign type is unknown, and "yes" is the
-		// answer that leaves the estimate free to decide.
-		_ = t
-		return true
+		return g.eltHasPointersSeen(st, seen)
 	}
+	// An interface, map, pointer, or qualified name: json.Number is a string,
+	// json.RawMessage a slice and time.Time carries a *Location; a foreign type is
+	// unknown, and "yes" is the answer that leaves the estimate free to decide.
 	return true
 }
 
@@ -3442,77 +3024,43 @@ func (g *gen) baseName(expr ast.Expr) string {
 const unstablePkg = "github.com/JohanLindvall/lightning/pkg/unstable"
 
 func (g *gen) assemble(inPath string, methods []string) string {
-	var body strings.Builder
-	for _, m := range methods {
-		body.WriteString(m)
-		body.WriteString("\n\n")
-	}
-	for _, d := range g.decoders {
-		body.WriteString(d)
-		body.WriteString("\n\n")
-	}
-	code := body.String()
-
-	// "encoding/json", "time" and "unsafe" are imported only when the generated
-	// code actually names them: a json.Number conversion or a type text that
-	// spells json.RawMessage / time.Time (in an anonymous struct, a slice or map
-	// element, a pointee), and the unsafe.Sizeof in a slice's capacity hint.
-	//
-	// The flags are set where those names are EMITTED (typeStr's noteQualifiers,
-	// numberRead, sliceDecoder). This used to be decided by substring-scanning
-	// the finished text, on the premise that the tokens "appear only as real type
-	// usages" — but JSON key literals are emitted into the dispatch switch as
-	// string constants, so a field tagged `json:"time.Time"` produced `case
-	// "time.Time":` and an import of "time" that nothing used: a schema that
-	// generated cleanly and did not compile. Setting the flag at the emit site
-	// rather than per field also answers what the text scan was introduced to
-	// fix — it sees a type nested inside an anonymous struct (typeStr renders the
-	// whole struct text) and it does not fire for a nocopy raw field, whose
-	// decode emits no qualified name at all.
-	//
-	// The qualifier is the schema's own (see collectQualifiers), so a file that
-	// imports encoding/json under an alias generates code spelling that alias and
-	// importing it under the same name.
-	imports := []string{strconv.Quote(unstablePkg)}
+	specs := []string{strconv.Quote(unstablePkg)}
 	if g.needJSON {
-		imports = append(imports, fmt.Sprintf("%s %q", g.jsonQual, "encoding/json"))
+		specs = append(specs, fmt.Sprintf("%s %q", g.jsonQual, "encoding/json"))
 	}
 	if g.needTime {
-		if g.timeQual == "time" {
-			imports = append(imports, `"time"`)
-		} else {
-			imports = append(imports, fmt.Sprintf("%s %q", g.timeQual, "time"))
-		}
+		specs = append(specs, importSpec(g.timeQual, "time"))
 	}
 	if g.needUnsafe {
-		imports = append(imports, `"unsafe"`)
+		specs = append(specs, `"unsafe"`)
 	}
 	// A foreign type a decoder spells (delegated to its own UnmarshalJSON)
 	// needs its package, under the qualifier the schema used for it.
-	var quals []string
-	for q := range g.needForeign {
-		quals = append(quals, q)
-	}
-	slices.Sort(quals)
-	for _, q := range quals {
-		path := g.foreign[q]
-		if q == path[strings.LastIndexByte(path, '/')+1:] {
-			imports = append(imports, strconv.Quote(path))
-		} else {
-			imports = append(imports, fmt.Sprintf("%s %q", q, path))
-		}
+	for _, q := range slices.Sorted(maps.Keys(g.needForeign)) {
+		specs = append(specs, importSpec(q, g.foreign[q]))
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "// Code generated by the lightning generator from %s; DO NOT EDIT.\n\n", inPath)
 	fmt.Fprintf(&b, "package %s\n\n", g.pkg)
 	b.WriteString("import (\n")
-	for _, im := range imports {
+	for _, im := range specs {
 		fmt.Fprintf(&b, "\t%s\n", im)
 	}
 	b.WriteString(")\n\n")
-	b.WriteString(code)
+	for _, fn := range slices.Concat(methods, g.decoders) {
+		b.WriteString(fn + "\n\n")
+	}
 	return b.String()
+}
+
+// importSpec is the import of path under name, spelled out only when it differs
+// from the path's last element.
+func importSpec(name, path string) string {
+	if name == lastElem(path) {
+		return strconv.Quote(path)
+	}
+	return fmt.Sprintf("%s %q", name, path)
 }
 
 // tagInfo is one field's parsed `json:"..."` tag.
@@ -3696,44 +3244,58 @@ func singular(s string) string {
 	return s
 }
 
-// namedRefs returns the top-level named types referenced directly by name's own
-// definition — through fields, pointers, slices, arrays, maps and anonymous
-// structs. Unlike markReferenced it *keeps* a self-reference (a self-recursive type
-// is exactly what the cycle search is looking for) and it stops at named types
-// rather than recursing through them, so the result is the type graph's edge set
-// out of name.
+// namedRefs returns the top-level named types name's own definition mentions. It
+// keeps a self-reference — a self-recursive type is exactly what the cycle search
+// is looking for — so the result is the type graph's edge set out of name.
 func (g *gen) namedRefs(name string) map[string]bool {
 	out := map[string]bool{}
-	var walk func(ast.Expr)
-	walk = func(expr ast.Expr) {
-		switch t := unparen(expr).(type) {
-		case *ast.Ident:
-			if g.structTypes[t.Name] != nil || g.sliceTypes[t.Name] != nil || g.mapTypes[t.Name] != nil {
-				out[t.Name] = true
-			}
-		case *ast.StarExpr:
-			walk(t.X)
-		case *ast.ArrayType:
-			walk(t.Elt)
-		case *ast.MapType:
-			walk(t.Value)
-		case *ast.StructType:
-			for _, f := range t.Fields.List {
-				walk(f.Type)
-			}
+	walkNames(g.types[name], func(n string) {
+		if g.types[n] != nil {
+			out[n] = true
 		}
-	}
-	switch {
-	case g.structTypes[name] != nil:
-		for _, f := range g.structTypes[name].Fields.List {
-			walk(f.Type)
-		}
-	case g.sliceTypes[name] != nil:
-		walk(g.sliceTypes[name].Elt)
-	case g.mapTypes[name] != nil:
-		walk(g.mapTypes[name].Value)
-	}
+	})
 	return out
+}
+
+// walkNames calls visit for every type name mentioned in expr: through pointers,
+// slices, arrays, map values and anonymous structs. It stops at the names, rather
+// than following them to their definitions.
+func walkNames(expr ast.Expr, visit func(name string)) {
+	switch t := unparen(expr).(type) {
+	case *ast.Ident:
+		visit(t.Name)
+	case *ast.StarExpr:
+		walkNames(t.X, visit)
+	case *ast.ArrayType:
+		walkNames(t.Elt, visit)
+	case *ast.MapType:
+		walkNames(t.Value, visit)
+	case *ast.StructType:
+		for _, f := range t.Fields.List {
+			walkNames(f.Type, visit)
+		}
+	}
+}
+
+// register records a named struct, slice or map type, and reports whether t is one.
+func (g *gen) register(name string, t ast.Expr) bool {
+	switch t := t.(type) {
+	case *ast.StructType, *ast.MapType:
+	case *ast.ArrayType:
+		if t.Len != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	g.types[name] = t
+	return true
+}
+
+// structNamed returns the struct type registered under name, or nil.
+func (g *gen) structNamed(name string) *ast.StructType {
+	st, _ := g.types[name].(*ast.StructType)
+	return st
 }
 
 // computeDepthThreading fills g.threadDepth with the named types whose decoders
@@ -3749,7 +3311,7 @@ func (g *gen) namedRefs(name string) map[string]bool {
 // Only reaching a cycle earns the parameter, so a schema without one generates
 // exactly the code it did before.
 func (g *gen) computeDepthThreading() {
-	g.threadDepth = map[string]bool{}
+	g.threadDepth, g.cyclic = map[string]bool{}, map[string]bool{}
 
 	// Every named type takes part, the sibling files' ones included: a
 	// recursive record declared in another file is reached by a root here,
@@ -3759,36 +3321,15 @@ func (g *gen) computeDepthThreading() {
 	for _, n := range names {
 		refs[n] = g.namedRefs(n)
 	}
+	// A type on a cycle is one that reaches itself.
 	reach := make(map[string]map[string]bool, len(names))
 	for _, n := range names {
-		seen := map[string]bool{}
-		var dfs func(string)
-		dfs = func(cur string) {
-			for u := range refs[cur] {
-				if !seen[u] {
-					seen[u] = true
-					dfs(u)
-				}
-			}
-		}
-		dfs(n)
-		reach[n] = seen
+		reach[n] = reachableFrom(refs, n)
+		g.cyclic[n] = reach[n][n]
 	}
-	// A type on a cycle is one that reaches itself.
-	cyclic := map[string]bool{}
 	for _, n := range names {
-		if reach[n][n] {
-			cyclic[n] = true
-		}
-	}
-	g.cyclic = cyclic
-	for _, n := range names {
-		if cyclic[n] {
-			g.threadDepth[n] = true
-			continue
-		}
 		for u := range reach[n] {
-			if cyclic[u] {
+			if g.cyclic[u] {
 				g.threadDepth[n] = true
 				break
 			}
@@ -3801,32 +3342,9 @@ func (g *gen) computeDepthThreading() {
 // that can reach a cycle. It is the composite-helper counterpart of a
 // g.threadDepth lookup on a named type.
 func (g *gen) exprThreadsDepth(expr ast.Expr) bool {
-	switch t := unparen(expr).(type) {
-	case *ast.Ident:
-		return g.threadDepth[t.Name]
-	case *ast.StarExpr:
-		return g.exprThreadsDepth(t.X)
-	case *ast.ArrayType:
-		return g.exprThreadsDepth(t.Elt)
-	case *ast.MapType:
-		return g.exprThreadsDepth(t.Value)
-	case *ast.StructType:
-		for _, f := range t.Fields.List {
-			if g.exprThreadsDepth(f.Type) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// markDepthFn records that fn takes a depth parameter, and must be called before
-// fn's body is generated so that a recursive call reached while generating it sees
-// the right signature — the same reason the memo entry is set early.
-func (g *gen) markDepthFn(fn string, threads bool) {
-	if threads {
-		g.depthFns[fn] = true
-	}
+	threads := false
+	walkNames(expr, func(n string) { threads = threads || g.threadDepth[n] })
+	return threads
 }
 
 // depthParam is the extra parameter fn's signature carries, and depthArg what a
@@ -3899,7 +3417,7 @@ func (g *gen) elemCountsLevel(elt ast.Expr) bool {
 	case *ast.StarExpr:
 		return g.elemCountsLevel(t.X)
 	case *ast.Ident:
-		return g.cyclic[t.Name] && (g.sliceTypes[t.Name] != nil || g.mapTypes[t.Name] != nil)
+		return g.cyclic[t.Name] && g.structNamed(t.Name) == nil
 	}
 	return false
 }
@@ -3908,8 +3426,8 @@ func (g *gen) elemCountsLevel(elt ast.Expr) bool {
 // that counts a level: every struct decoder, and the slice, array and map
 // decoders elemCountsLevel selects. See elemCountsLevel for why that set bounds
 // every cycle.
-func (g *gen) depthGuard(fn string) string {
-	if !g.depthFns[fn] {
+func (g *gen) depthGuard(fn string, countsLevel bool) string {
+	if !countsLevel || !g.depthFns[fn] {
 		return ""
 	}
 	return `if depth >= unstable.MaxDepth {
@@ -3918,161 +3436,27 @@ func (g *gen) depthGuard(fn string) string {
 	`
 }
 
-// levelGuard is depthGuard for a composite decoder: the guard when its element
-// counts a level, nothing otherwise.
-func (g *gen) levelGuard(fn string, countsLevel bool) string {
-	if !countsLevel {
-		return ""
-	}
-	return g.depthGuard(fn)
-}
-
-// markReferenced records, in ref, every top-level struct type named anywhere
-// within expr — through pointers, slices, maps, and anonymous structs — except
-// self, so a recursive type referencing only itself is not treated as nested in
-// another. It stops at named types (they are walked on their own pass), so it
-// captures direct references rather than recursing through the whole graph.
-func (g *gen) markReferenced(expr ast.Expr, self string, ref map[string]bool) {
-	switch t := unparen(expr).(type) {
-	case *ast.Ident:
-		if _, ok := g.structTypes[t.Name]; ok && t.Name != self {
-			ref[t.Name] = true
-		}
-	case *ast.StarExpr:
-		g.markReferenced(t.X, self, ref)
-	case *ast.ArrayType:
-		g.markReferenced(t.Elt, self, ref)
-	case *ast.MapType:
-		g.markReferenced(t.Value, self, ref)
-	case *ast.StructType:
-		for _, f := range t.Fields.List {
-			g.markReferenced(f.Type, self, ref)
-		}
-	}
-}
-
-// entryTypes decides which collected types get an UnmarshalJSON method: a type
-// is skipped — its decoder emitted by the type that reaches it — only when it is
-// reachable from a type that actually gets one. refs is the reference graph
-// (name -> the top-level types its own definition names, self excluded, as
-// markReferenced builds it) and referenced its union.
+// entryTypes decides which collected types get an UnmarshalJSON method: those no
+// other type reaches, and every member of a cycle that nothing outside it reaches.
+// Any other type is decoded by the one that reaches it. refs is the reference graph:
+// name -> the top-level types its own definition names, itself excluded.
 //
-// The obvious rule, "skip everything some other type references", loses a cycle:
-// each member of a mutually recursive pair references the other, so both are
-// referenced, both are skipped, and the pair gets no method AND no decoder — the
-// user's code then fails to compile on the missing UnmarshalJSON, with the
-// generator having exited 0 in silence. That was papered over by a special case
-// for the file where *every* type is referenced (emit all of them), which only
-// fired when the cycle was the whole file: declaring one unrelated type
-// alongside the pair brought the hole back.
-//
-// The fixpoint generalizes that special case instead of guarding it. Start from
-// the types nothing references, mark everything reachable from them, and note
-// that a type which is neither emitted nor reachable can only be sitting on a
-// cycle no emitted type enters; promote one such cycle and recompute, until
-// every type is emitted or covered.
-//
-// Which cycle, and how much of it, is the whole design — both answers exist to
-// make the result independent of DECLARATION ORDER, since "reorder two type
-// declarations and a different type becomes decodable" is not a property anyone
-// can reason about.
-//
-//   - Promote the candidate's whole strongly-connected component, not the
-//     candidate alone. Promoting one member would leave the rest merely
-//     reachable from it, so `MutA ↔ MutB` would give a method to whichever came
-//     first in the file — and would downgrade the fully-cyclic file, which the
-//     old special case gave a method per member, so a cycle-only schema would
-//     silently lose an UnmarshalJSON. Every member of a cycle is mutually
-//     reachable with every other, so the SCC is exactly "the cycle".
-//
-//   - Take the candidate from a SOURCE component of what is still uncovered:
-//     one that no other uncovered type outside it reaches. Scanning for the
-//     first uncovered type in source order is not enough, and the gap only
-//     opens when the file has NO entry type at all (every type referenced by
-//     something, so the first round starts with nothing covered). Then a record
-//     that merely hangs off a cycle — reachable FROM it, never reaching back —
-//     is uncovered like everything else, and if it happens to be declared first
-//     it is picked and handed a method, where declaring it after the cycle
-//     leaves it covered and correctly nested. Requiring a source makes the
-//     first round behave exactly as a file that does have an entry type: the
-//     hanger-on is never a candidate, so it stays nested and its
-//     `type recordStd Record` reflection baseline keeps reaching encoding/json.
-//
-// Among source components the first in source order is taken, and that choice
-// is immaterial: distinct source components are mutually unreachable, so none
-// of them can cover another and every one is promoted before the fixpoint ends.
-//
-// A source always exists while anything is uncovered. Only uncovered-internal
-// edges can matter — if an emitted-or-covered type referenced an uncovered one,
-// that one would be covered by definition — so the condensation of the induced
-// subgraph is a finite non-empty DAG, and a finite non-empty DAG has a source.
-func (g *gen) entryTypes(refs map[string]map[string]bool, referenced map[string]bool) map[string]bool {
-	emitted := make(map[string]bool, len(g.order))
+// "Skip everything some other type references" would lose a cycle: its members all
+// reference each other, so none would get a method, and nothing would emit their
+// decoders. Testing mutual reachability gives every member of such a cycle a method,
+// and a type merely hanging off one none, whatever order they are declared in.
+func (g *gen) entryTypes(refs map[string]map[string]bool) map[string]bool {
+	reach := make(map[string]map[string]bool, len(g.order))
 	for _, n := range g.order {
-		if !referenced[n] {
-			emitted[n] = true
-		}
+		reach[n] = reachableFrom(refs, n)
 	}
-	for {
-		reach := make(map[string]map[string]bool, len(g.order))
-		for _, n := range g.order {
-			reach[n] = reachableFrom(refs, n)
-		}
-		covered := map[string]bool{}
-		for _, n := range g.order {
-			if emitted[n] {
-				for u := range reach[n] {
-					covered[u] = true
-				}
-			}
-		}
-		// The first uncovered type sitting in a source component. reach[u][n]
-		// with !reach[n][u] is "u is strictly upstream of n": u reaches n and n
-		// cannot reach back, so n's component is not a source. Mutual
-		// reachability is the same component and does not disqualify it.
-		promote, first := "", ""
-		for _, n := range g.order {
-			if emitted[n] || covered[n] {
-				continue
-			}
-			if first == "" {
-				first = n
-			}
-			source := true
-			for _, u := range g.order {
-				if u == n || emitted[u] || covered[u] {
-					continue
-				}
-				if reach[u][n] && !reach[n][u] {
-					source = false
-					break
-				}
-			}
-			if source {
-				promote = n
-				break
-			}
-		}
-		if promote == "" {
-			// Unreachable per the DAG argument above. Falling back to the first
-			// uncovered type keeps the walk terminating and every type reachable
-			// from something emitted, which is the property callers depend on —
-			// a silent "no method and no decoder" is the bug this function
-			// exists to prevent, so never let a missing source stop the loop.
-			promote = first
-		}
-		if promote == "" {
-			return emitted
-		}
-		// promote and everything mutually reachable with it: the cycle it sits
-		// on, and any other cycle that shares a member with it.
-		emitted[promote] = true
-		for _, n := range g.order {
-			if reach[promote][n] && reach[n][promote] {
-				emitted[n] = true
-			}
-		}
+	entry := make(map[string]bool, len(g.order))
+	for _, n := range g.order {
+		entry[n] = !slices.ContainsFunc(g.order, func(u string) bool {
+			return reach[u][n] && !reach[n][u]
+		})
 	}
+	return entry
 }
 
 // reachableFrom returns every type reachable from start by following refs. start
@@ -4183,23 +3567,10 @@ func isScalar(name string) bool {
 // fields it is a presize hint, since a bracket inside a string value could throw the
 // count off — harmless, as a miscount only mis-sizes the slice.
 func isFlatScalarStringStruct(t *ast.StructType) bool {
-	if t.Fields == nil || len(t.Fields.List) == 0 {
-		return false
-	}
-	for _, f := range t.Fields.List {
+	return len(t.Fields.List) > 0 && !slices.ContainsFunc(t.Fields.List, func(f *ast.Field) bool {
 		id, ok := unparen(f.Type).(*ast.Ident)
-		if !ok {
-			return false
-		}
-		switch {
-		case id.Name == "string" || id.Name == "bool" ||
-			id.Name == "float32" || id.Name == "float64",
-			intKinds[id.Name], uintKinds[id.Name]:
-		default:
-			return false
-		}
-	}
-	return true
+		return !ok || !isScalar(id.Name)
+	})
 }
 
 var intKinds = map[string]bool{

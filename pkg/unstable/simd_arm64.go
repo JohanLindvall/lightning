@@ -111,7 +111,7 @@ func indexEscapeNonASCII(b []byte) int {
 // words before handing the rest to the vector routine. Unlike
 // indexCloseOrEscape (which the decode hot path calls for every key and string
 // value), indexStructural is reached only while skipping a value
-// (skipObject/skipArray), where the input is typically token-dense JSON whose
+// (skipContainer), where the input is typically token-dense JSON whose
 // next structural byte is only a few bytes away. Two words find it without the
 // per-call cost of the vector routine (the Go→assembly boundary, the SVE2
 // PTRUE/LD1RQB setup), which is not amortized when the routine early-exits in
