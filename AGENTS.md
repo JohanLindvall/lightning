@@ -3,11 +3,8 @@
 Lightning generates allocation-light `json.Unmarshaler` implementations and
 provides a SIMD scanning runtime and a public JSON toolkit.
 
-[README.md](README.md) is the user entry point. [CONTRIBUTING.md](CONTRIBUTING.md)
-covers setup and the contribution workflow. Detailed guidance is split by task
-below; read the relevant guides and the comments beside code before changing it.
-All paths mentioned in the guides are relative to the repository root unless
-stated otherwise.
+Read the guides for your task, and the comments beside code, before changing it.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup.
 
 ## Read for your task
 
@@ -28,8 +25,8 @@ stated otherwise.
 - Preserve the documented contracts. Keep the compatibility guide and regression
   tests aligned when behavior changes.
 - Keep one authoritative copy of an enumerated contract or dispatch table; link
-  to it from other guides. Keep guidance about the current implementation rather
-  than experiment logs or historical results.
+  to it from other guides. Document contracts and non-obvious constraints, not
+  history, measurements, or facts that are easy to find in the code.
 - Keep code comments brief, and don't repeat what can be inferred from the code. If
   something is unclear, write clearer code instead of explaining it in a comment.
 - Generated decoders must compile and be gofmt-clean. Generate conformance code
