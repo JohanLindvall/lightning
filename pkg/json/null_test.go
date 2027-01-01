@@ -36,6 +36,16 @@ func TestAContainerThatIsNullIsEmpty(t *testing.T) {
 			err := ArrayEachCompact(data, func([]byte) error { n++; return nil }, keys...)
 			return n, err
 		}},
+		{"ArrayEachIndex", func(data []byte, keys ...string) (int, error) {
+			n := 0
+			err := ArrayEachIndex(data, func(int, []byte) error { n++; return nil }, keys...)
+			return n, err
+		}},
+		{"ArrayEachIndexCompact", func(data []byte, keys ...string) (int, error) {
+			n := 0
+			err := ArrayEachIndexCompact(data, func(int, []byte) error { n++; return nil }, keys...)
+			return n, err
+		}},
 	}
 	for _, w := range walkers {
 		for _, c := range []struct {
@@ -69,6 +79,11 @@ func TestOnlyTheLiteralNullIsAnEmptyContainer(t *testing.T) {
 			t.Errorf("ArrayEach(%q) must still error", doc)
 		} else if len(doc) >= 4 && !errors.Is(err, ErrExpectArray) && !errors.Is(err, ErrTruncated) {
 			t.Errorf("ArrayEach(%q): %v, want ErrExpectArray", doc, err)
+		}
+		if err := ArrayEachIndex([]byte(doc), func(int, []byte) error { return nil }); err == nil {
+			t.Errorf("ArrayEachIndex(%q) must still error", doc)
+		} else if len(doc) >= 4 && !errors.Is(err, ErrExpectArray) && !errors.Is(err, ErrTruncated) {
+			t.Errorf("ArrayEachIndex(%q): %v, want ErrExpectArray", doc, err)
 		}
 	}
 	// The wrong container is still the wrong container.

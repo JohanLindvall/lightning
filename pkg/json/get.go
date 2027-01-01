@@ -763,6 +763,9 @@ func arrayEachIndex(data []byte, fn func(index int, value []byte) error, compact
 		return unstable.ErrTruncated
 	}
 	if data[i] != '[' {
+		if isNullToken(data, i) {
+			return nil
+		}
 		return unstable.ErrExpectArray
 	}
 	i++
