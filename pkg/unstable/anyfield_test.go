@@ -11,8 +11,7 @@ import (
 type anySliceReader = func(*[]any, []byte, int) (int, error)
 type anyMapReader = func(*map[string]any, []byte, int) (int, error)
 
-// The field readers must leave what encoding/json leaves, in a fresh
-// destination and in a used one.
+// The field readers must leave what encoding/json leaves, in fresh and used destinations.
 func TestDecodeAnyFields(t *testing.T) {
 	floats := strings.Repeat("1.5,-2,", 60) + "3"
 	arrays := []string{
@@ -116,8 +115,7 @@ func TestDecodeAnyFieldsReuse(t *testing.T) {
 	}
 }
 
-// The field's own container is not counted, as in the generated loops, whose
-// elements each started a DecodeValue.
+// The field's own container does not count towards the depth, as in the generated loops.
 func TestDecodeAnyFieldsDepth(t *testing.T) {
 	for _, extra := range []int{0, 1} {
 		n := MaxDepth + extra

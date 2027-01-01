@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// --- Unwrap ----------------------------------------------------------------
-
 func TestUnwrap(t *testing.T) {
 	tests := []struct {
 		name    string

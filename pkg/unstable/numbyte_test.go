@@ -2,11 +2,9 @@ package unstable
 
 import "testing"
 
-// numberByteCompare is isNumberByte's comparison spelling, the one numbyte_cmp.go
-// compiles on amd64. Held against whichever form the build selected, so that an
-// arm64 run — this repository's CI runs both — checks numbyte_table.go's table
-// against the accept set SkipNumber's doc comment states. On amd64 the check is
-// the comparisons against themselves and TestSkipNumberSpan carries the weight.
+// numberByteCompare is the accept set as comparisons. It checks numbyte_table.go's table on
+// arm64; on amd64, where numbyte_cmp.go compiles the same expression, only TestSkipNumberSpan
+// tests anything.
 func numberByteCompare(c byte) bool {
 	return (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-'
 }
@@ -20,11 +18,7 @@ func TestIsNumberByteMatchesComparisons(t *testing.T) {
 	}
 }
 
-// TestSkipNumberSpan pins the span and the error against the byte-at-a-time
-// form SkipNumber had before the predicate moved behind isNumberByte — the
-// maximal run of [0-9.eE+-], with an empty run rejected. A leading '-' used to
-// be consumed by a step of its own in front of the loop, which the loop already
-// accepted; the step is gone and nothing about the answer moved.
+// TestSkipNumberSpan pins the span as the maximal run of [0-9.eE+-], an empty one rejected.
 func TestSkipNumberSpan(t *testing.T) {
 	oracle := func(data []byte, i int) (int, error) {
 		start := i

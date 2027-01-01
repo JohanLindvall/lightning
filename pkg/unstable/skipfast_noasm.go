@@ -2,26 +2,18 @@
 
 package unstable
 
-// fastSkipAvail is false on arches without a SIMD maskBlock (the scalar one is
-// slower than the indexStructural skip), so SkipValue stays on the current path.
+// fastSkipAvail is false because the scalar maskBlock is slower than skipContainer.
 const fastSkipAvail = false
 
-// useSkipBlocks is false because this file covers the architectures with no
-// assembly at all. Both SIMD arches have the whole-loop block scan: amd64
-// (skipBlocks, which selects an AVX2 or AVX-512 body from the CPU features) and arm64
-// (the NEON body, unconditional since NEON is baseline). Here skipBlocks below
-// is unreachable — fastSkipAvail already keeps SkipValue off the fast path — and
-// panics rather than pretending to scan.
+// useSkipBlocks is false because there is no assembly here, so skipBlocks is unreachable.
 const useSkipBlocks = false
 
 func skipBlocks(data []byte, pos, depth int, isArray bool) (end, ndepth int, prevEscaped, prevInString uint64) {
 	panic("unstable: skipBlocks unavailable")
 }
 
-// maskBlock returns the character-class bitmaps for the 64 bytes at b[:64] (the
-// caller guarantees len(b) >= 64): quote, backslash, and the container's own open
-// and close brackets — `[`/`]` when isArray, else `{`/`}`. Bit j is set when b[j]
-// is that byte. Scalar fallback for arches without a SIMD routine.
+// maskBlock returns the bitmaps of b[:64]: quotes, backslashes, and the open and close
+// brackets of the container's own kind, '[' and ']' when isArray, else '{' and '}'.
 func maskBlock(b []byte, isArray bool) (quote, bslash, open, close uint64) {
 	openByte, closeByte := byte('{'), byte('}')
 	if isArray {
@@ -43,7 +35,5 @@ func maskBlock(b []byte, isArray bool) (quote, bslash, open, close uint64) {
 	return
 }
 
-// skipBlocksTakesTail is false here: this skipBlocks scans full 64-byte blocks
-// only, and the caller finishes the < 64 bytes after them in Go (see the amd64
-// declaration for the form that does not).
+// skipBlocksTakesTail has no effect here; see the amd64 declaration for its meaning.
 const skipBlocksTakesTail = false

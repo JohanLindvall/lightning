@@ -1,6 +1,7 @@
 #include "textflag.h"
 
-// 32-byte constant vectors of '"' (0x22) and '\\' (0x5c) for VPCMPEQB.
+// 32-byte splats of '"' and '\\'. They and ctrlMask are 32 bytes, so the linker aligns
+// them for use as legacy SSE memory operands.
 DATA quoteMask<>+0(SB)/8, $0x2222222222222222
 DATA quoteMask<>+8(SB)/8, $0x2222222222222222
 DATA quoteMask<>+16(SB)/8, $0x2222222222222222
@@ -13,23 +14,16 @@ DATA bslashMask<>+16(SB)/8, $0x5c5c5c5c5c5c5c5c
 DATA bslashMask<>+24(SB)/8, $0x5c5c5c5c5c5c5c5c
 GLOBL bslashMask<>(SB), RODATA|NOPTR, $32
 
-// 32-byte splat of 0x1f, the largest control byte. indexEscapeSSE2 flags a control
-// byte (< 0x20) per lane with PMINUB(v, 0x1f) == v: min(c, 0x1f) equals c exactly
-// when c <= 0x1f.
+// Splat of 0x1f, the largest control byte: min(c, 0x1f) == c exactly when c <= 0x1f.
 DATA ctrlMask<>+0(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+8(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+16(SB)/8, $0x1f1f1f1f1f1f1f1f
 DATA ctrlMask<>+24(SB)/8, $0x1f1f1f1f1f1f1f1f
 GLOBL ctrlMask<>(SB), RODATA|NOPTR, $32
 
-// Splats for indexStructuralAVX2's AVX2 body. A byte is structural iff
-// (c|0x20) == '{' (which holds for exactly '{' and '['), (c|0x20) == '}'
-// (exactly '}' and ']'), or c == '"': the two bracket pairs differ only in bit
-// 0x20, so ORing it in folds each pair onto one compare, and the quote is
-// compared unfolded because 0x22|0x20 is also 0x02|0x20. Three compares and one
-// OR per vector, with no shuffle — the nibble-table classification this
-// replaced spent two VPSHUFB, a shift and three ANDs, and needed the mask
-// inverted afterwards.
+// Splats for the AVX2 body of indexStructuralAVX2. A byte is structural iff (c|0x20) ==
+// '{' ('{' or '['), (c|0x20) == '}' ('}' or ']'), or c == '"'. The quote is compared
+// unfolded because 0x02|0x20 is also 0x22.
 DATA stBit5<>+0(SB)/8, $0x2020202020202020
 DATA stBit5<>+8(SB)/8, $0x2020202020202020
 DATA stBit5<>+16(SB)/8, $0x2020202020202020
@@ -48,14 +42,11 @@ DATA stClose<>+16(SB)/8, $0x7d7d7d7d7d7d7d7d
 DATA stClose<>+24(SB)/8, $0x7d7d7d7d7d7d7d7d
 GLOBL stClose<>(SB), RODATA|NOPTR, $32
 
-// The AVX-512 VBMI body's classification table, one VPERMB and one compare per
-// 64 bytes. VPERMB indexes a 64-byte table with the low six bits of each input
-// byte, and the five structural bytes have distinct low six bits (0x22, 0x1b,
-// 0x1d, 0x3b, 0x3d), so entry k holds the structural byte whose low six bits are
-// k and every other entry holds k^1 — a byte whose low six bits are NOT k, which
-// no input c with c&63 == k can equal. So table[c&63] == c holds for exactly the
-// five structural bytes. Entry 0 is 0x01, so a zeroed lane of a masked load
-// never matches either.
+// The VBMI body's classification table. VPERMB indexes it with the low six bits of each
+// input byte, which are distinct for the five structural bytes. Entry k holds the
+// structural byte with those low bits, and every other entry holds k^1, which no byte
+// with low bits k equals. So table[c&63] == c holds for exactly the structural bytes.
+// Entry 0 is 1, so a lane zeroed by a masked load never matches.
 DATA structPerm<>+0(SB)/8, $0x0607040502030001
 DATA structPerm<>+8(SB)/8, $0x0e0f0c0d0a0b0809
 DATA structPerm<>+16(SB)/8, $0x1617141512131011
@@ -66,26 +57,13 @@ DATA structPerm<>+48(SB)/8, $0x3637343532333031
 DATA structPerm<>+56(SB)/8, $0x3e3f7d3d7b3b3839
 GLOBL structPerm<>(SB), RODATA|NOPTR, $64
 
-// func indexQuoteOrBackslashSSE2(b []byte) int
+// func indexQuoteOrBackslashSSE2(b []byte, i int) int
 //
-// Returns the index of the first '"' or '\\' byte in b, or len(b) if neither
-// is present, then a scalar tail. It uses no 256-bit registers, so it needs no
-// VZEROUPPER — the AVX2 variant pays that on every call, which dominates for the
-// short keys and string values that make up most JSON. The dispatch routes
-// string scanning here. The main loop covers 32 bytes per iteration with two
-// 16-byte SSE2 compares so it matches AVX2's stride (a 17-32 byte string still
-// finishes in one iteration) without the VZEROUPPER, and the second 16-byte load
-// is skipped entirely when the match lands in the first half. A 16-byte loop
-// then handles a final 16-31 byte span before the scalar tail.
+// Returns the index in b of the first '"' or '\\' byte at or after i, or len(b).
 //
-// The two splats are not loaded into registers up front: every compare takes
-// its splat as a memory operand instead. Legacy SSE requires a 16-byte aligned
-// memory operand, which these 32-byte RODATA symbols have (the linker aligns a
-// symbol to the power of two covering its size, up to 32). Almost every call
-// is one block, so the two up-front loads were two instructions of eight in
-// front of the first compare, on the call that runs once per object key and
-// once per string value; folded, the loads issue with the compares they feed
-// and the call is two instructions shorter.
+// The first 32 bytes are SSE2 so that short strings, which dominate, never touch AVX2
+// state or pay VZEROUPPER. The splats are memory operands there, which shortens that
+// path.
 TEXT ·indexQuoteOrBackslashSSE2(SB), NOSPLIT, $0-40
 	MOVQ b_base+0(FP), SI
 	MOVQ b_len+8(FP), CX
@@ -98,7 +76,7 @@ sse_loop32:
 	JL   sse_loop16
 	MOVOU (SI)(DI*1), X2         // first 16 bytes
 	MOVOU X2, X3
-	PCMPEQB quoteMask<>(SB), X2  // the splats are memory operands: see above
+	PCMPEQB quoteMask<>(SB), X2
 	PCMPEQB bslashMask<>(SB), X3
 	POR     X3, X2
 	PMOVMSKB X2, AX
@@ -114,10 +92,7 @@ sse_loop32:
 	JNZ      sse_found16
 	ADDQ     $32, DI
 	SUBQ     $32, CX
-	// The first 32 bytes held no '"' or '\\': a long string (the short keys and
-	// values that dominate JSON already returned above, never reaching here). Such
-	// strings amortize AVX2's one VZEROUPPER over many bytes, and its single 32-byte
-	// compare per iteration halves the two 16-byte SSE compares the loop above does.
+	// 32 clean bytes: a long string, which amortizes AVX2's VZEROUPPER.
 	MOVBLZX ·useAVX2(SB), AX
 	TESTL   AX, AX
 	JNZ     qb_avx_setup
@@ -150,7 +125,7 @@ qb_avx_found:
 
 qb_avx_done:
 	VZEROUPPER
-	// <32 bytes remain; finish in SSE.
+	// < 32 bytes remain.
 
 sse_loop16:
 	CMPQ CX, $16
@@ -201,26 +176,16 @@ sse_tfound:
 
 // func indexStructuralAVX2(b []byte, i int) int
 //
-// Returns the index of the first '{', '}', '[', ']' or '"' byte in b at or
-// after i, or len(b) if none is present. Two bodies, selected here rather than
-// in Go for the reason the string scanner gives: ·useStructural512 (AVX-512
-// VBMI) takes one VPERMB and one VPCMPEQB into a mask register per 64 bytes and
-// ends in a masked load, so it has no scalar tail at all; otherwise AVX2 scans
-// 64 bytes per iteration with the compare classification above and finishes on
-// an OVERLAPPING 32-byte block (the buffer's last 32 bytes, the lanes before
-// the cursor shifted out of the mask) instead of a byte loop.
+// Returns the index of the first '{', '}', '[', ']' or '"' byte in b at or after i, or
+// len(b).
 //
-// Both loops advance a pointer rather than an index so that every load has a
-// base-only address (an indexed VEX operand splits into two uops on Intel),
-// and both test the loop condition at the bottom, which leaves one taken branch
-// per iteration. The skip-heavy case is this loop and nothing else, and on Zen 4
-// the loop it replaced ran at 5.8 ops a cycle — the dispatch limit — so the
-// currency was ops per byte: 15 per 32 bytes before, 17 per 64 on AVX2 and 5 per
-// 64 on VBMI.
+// The body is selected here so that the Go side is one call. VBMI (·useStructural512)
+// takes 64 bytes per VPERMB and compare and ends in a masked load; it uses only Z16-Z31,
+// which need no VZEROUPPER. AVX2 takes 64 bytes a step and ends on the buffer's last 32
+// bytes, the lanes before the cursor shifted out.
 //
-// The VBMI body uses only Z16-Z31, which no SSE or VEX instruction can reach,
-// so it needs no VZEROUPPER (the glibc EVEX string functions' reason for the
-// same choice).
+// Loads have base-only addresses because an indexed VEX operand splits into two uops on
+// Intel.
 TEXT ·indexStructuralAVX2(SB), NOSPLIT, $0-40
 	MOVQ b_base+0(FP), DX           // DX = base
 	MOVQ b_len+8(FP), CX
@@ -233,8 +198,8 @@ TEXT ·indexStructuralAVX2(SB), NOSPLIT, $0-40
 	TESTL   AX, AX
 	JNZ     st_vbmi
 
-	// AVX2: 64 bytes a step while a full step remains. A buffer under 32 bytes
-	// holds no block at all, so it is walked before any vector state is touched.
+	// AVX2. A buffer under 32 bytes holds no block, so it is walked before any vector
+	// state is touched.
 	CMPQ CX, $32
 	JLT  st_bytes
 	VMOVDQU stBit5<>(SB), Y10
@@ -285,9 +250,8 @@ st_avx_32:
 	ADDQ     $32, SI
 
 st_avx_tail:
-	// < 32 bytes left from SI. The buffer holds at least 32 (checked on entry),
-	// so classify its LAST 32 — they end at R9 and include everything from SI
-	// on — and shift the lanes before SI out of the mask.
+	// < 32 bytes left from SI. Classify the buffer's last 32, which the entry check
+	// guarantees, and shift the lanes before SI out of the mask.
 	CMPQ SI, R9
 	JEQ  st_avx_notfound
 	VMOVDQU  -32(R9), Y0
@@ -354,12 +318,9 @@ st_notfound:
 	RET
 
 st_vbmi:
-	// AVX-512 VBMI: VPERMB looks every byte up in structPerm and the compare
-	// keeps the lanes whose byte came back unchanged (see the table). VPERMB on
-	// a zmm register issues once every two cycles on Zen 4, and a zmm load that
-	// is not 64-byte aligned always spans two cache lines, which measured 45%
-	// slower on a load-only loop; so the first block is read where the scan
-	// starts, and the bulk from the next 64-byte boundary on, two blocks a step.
+	// A lane matches when VPERMB returns its byte unchanged; see structPerm. An unaligned
+	// zmm load always spans two cache lines, so the first block is read where the scan
+	// starts and the rest from the next 64-byte boundary on.
 	VMOVDQU64 structPerm<>(SB), Z16
 	LEAQ -64(R9), R8
 	CMPQ SI, R8
@@ -370,7 +331,7 @@ st_vbmi:
 	KORTESTQ  K1, K1
 	JNZ       st_vbmi_found
 	ADDQ      $64, SI
-	ANDQ      $-64, SI              // re-scanning up to 63 clean bytes is free
+	ANDQ      $-64, SI              // may re-scan up to 63 clean bytes
 	LEAQ      -128(R9), R8
 	CMPQ      SI, R8
 	JHI       st_vbmi_one
@@ -387,7 +348,7 @@ st_vbmi_loop:
 	CMPQ      SI, R8
 	JLS       st_vbmi_loop
 st_vbmi_one:
-	// < 128 bytes left: one more full block if 64 of them remain.
+	// < 128 bytes left: one more full block if it fits.
 	LEAQ      -64(R9), R8
 	CMPQ      SI, R8
 	JHI       st_vbmi_tail
@@ -398,8 +359,8 @@ st_vbmi_one:
 	JNZ       st_vbmi_found
 	ADDQ      $64, SI
 st_vbmi_tail:
-	// < 64 bytes left: a masked load reads exactly them (masked-off lanes are
-	// zeroed and cannot fault), so there is no byte loop and no overlap.
+	// < 64 bytes left: a masked load reads exactly them. Masked-off lanes are zeroed and
+	// cannot fault.
 	MOVQ      R9, BX
 	SUBQ      SI, BX                // n = end - p, 0..63
 	JZ        st_notfound
@@ -429,15 +390,10 @@ st_vbmi_found2:
 
 // func indexEscapeSSE2(b []byte) int
 //
-// Returns the index of the first byte JSON string encoding must escape — '"'
-// (0x22), '\\' (0x5c) or a control byte < 0x20 — or len(b) if none. It mirrors
-// indexQuoteOrBackslashSSE2's structure (SSE2 first 32 bytes with no VZEROUPPER,
-// switch to AVX2 only for a long clean run, then a 16-byte SSE loop and a scalar
-// tail) and adds, per block, a PMINUB(v, 0x1f) == v test that marks control bytes:
-// min(c, 0x1f) equals c exactly when c <= 0x1f. The SSE blocks take the three
-// splats as aligned memory operands, as indexQuoteOrBackslashSSE2 does; the AVX2
-// loop holds them in Y0 ('"'), Y1 ('\\') and Y6 (0x1f). X7/Y4 are per-block
-// scratch.
+// Returns the index of the first byte JSON string encoding must escape ('"', '\\' or a
+// control byte < 0x20), or len(b) if none. The structure is indexQuoteOrBackslashSSE2's.
+// The AVX2 loop holds the splats in Y0 ('"'), Y1 ('\\') and Y6 (0x1f); X7/Y4 are
+// per-block scratch.
 TEXT ·indexEscapeSSE2(SB), NOSPLIT, $0-32
 	MOVQ b_base+0(FP), SI
 	MOVQ b_len+8(FP), CX
@@ -569,14 +525,8 @@ esc_tfound:
 
 // func indexEscapeNonASCIISSE2(b []byte) int
 //
-// indexEscapeSSE2's scan with the predicate widened by non-ASCII bytes: returns
-// the index of the first '"' (0x22), '\\' (0x5c), control byte < 0x20 OR byte
-// >= 0x80, or len(b) if none. The widening is one POR of the raw chunk into the
-// match vector before each PMOVMSKB: PMOVMSKB reads only the per-lane sign bit,
-// the match lanes are already 0x00/0xFF, so OR-ing the raw bytes sets exactly the
-// non-ASCII lanes' sign bits — no extra compare, no extra splat. Everything else
-// (SSE2 first 32 bytes, AVX2 switch for long clean runs, 16-byte loop, scalar
-// tail) is byte-for-byte indexEscapeSSE2.
+// indexEscapeSSE2 that also stops at bytes >= 0x80. PMOVMSKB reads only each lane's sign
+// bit, so ORing the raw chunk into the match vector adds exactly the non-ASCII lanes.
 TEXT ·indexEscapeNonASCIISSE2(SB), NOSPLIT, $0-32
 	MOVQ b_base+0(FP), SI
 	MOVQ b_len+8(FP), CX
@@ -690,10 +640,8 @@ escu_tail:
 	JZ    escu_notfound
 
 escu_tailloop:
-	// Sign-extended load + one signed compare covers control AND non-ASCII
-	// bytes: as int8, 0x80..0xFF are negative and 0x00..0x1F are below 0x20,
-	// while clean ASCII 0x20..0x7F is not — so the tail costs exactly the same
-	// three compares per byte as indexEscapeSSE2's.
+	// Sign-extended, 0x80..0xFF are negative, so one signed compare against 0x20 covers
+	// control and non-ASCII bytes.
 	MOVBLSX (SI)(DI*1), AX
 	CMPL    AX, $0x20
 	JL      escu_tfound                // control byte or non-ASCII byte

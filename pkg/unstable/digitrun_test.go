@@ -8,11 +8,9 @@ import (
 	"testing"
 )
 
-// TestDigitRunWordBoundary pins the run lengths the batch parity tests never
-// reach: a run that ends exactly on an eight-byte word boundary with more input
-// behind it, so the word after it starts with the terminator (a zero-length run
-// in that word), plus runs that end at the buffer and one past the 19-digit
-// int64 range (the value wraps modulo 2^64, as the n*10+d chain does).
+// TestDigitRunWordBoundary covers runs ending exactly on an eight-byte word boundary, where
+// the next word starts with the terminator, at the buffer's end, and past int64's 19 digits,
+// where the value wraps modulo 2^64.
 func TestDigitRunWordBoundary(t *testing.T) {
 	inputs := []string{
 		"12345678,xxxxxxxxxxxxxxxx", "1234567890123456,xxxxxxxxxx", "12345678", "1", "1,",
@@ -41,10 +39,8 @@ func TestDigitRunWordBoundary(t *testing.T) {
 	}
 }
 
-// refReadInt is the integer readers' contract written as the plain byte loop
-// they were before the eight-digit step (amd64) and digitRun (elsewhere): a
-// sign for the signed reader, a digit run folded as n*10+d modulo 2^64, and a
-// fraction or exponent tail measured and dropped.
+// refReadInt is the integer readers' contract as a byte loop: digits folded as n*10+d modulo
+// 2^64, and a fraction or exponent measured and dropped.
 func refReadInt(data []byte, i int, signed bool) (uint64, int, error) {
 	if i >= len(data) {
 		return 0, i, ErrTruncated
@@ -80,14 +76,9 @@ func refReadInt(data []byte, i int, signed bool) (uint64, int, error) {
 	return n, i, nil
 }
 
-// TestIntReadersMatchByteLoop holds ReadInt64OrNull and ReadUint64OrNull to
-// refReadInt over every digit-run length from 0 to 26 — either side of the
-// eight-digit step (and of digitRun's word), past the 19 digits a uint64 holds
-// — behind every terminator shape, with the byte seven past the run's start a
-// digit and not (the step's pre-filter reads it, and a short number followed
-// closely by more digits must still stop at its own end), and cut at every
-// length, so a run that ends at the buffer and a word that would read past it
-// are both reached.
+// TestIntReadersMatchByteLoop holds the integer readers to refReadInt over every run length
+// from 0 to 26, every terminator, and truncation at every length. The eight-digit step's
+// pre-filter reads the byte seven past the run's start, so some tails put a digit there.
 func TestIntReadersMatchByteLoop(t *testing.T) {
 	rng := rand.New(rand.NewSource(88))
 	tails := []string{"", ",", "}", "]", " ", `"`, ".5,", "e7}", ".25e-3,", "x", ",12345678901234", ", 9", "123"}
@@ -131,13 +122,8 @@ func TestIntReadersMatchByteLoop(t *testing.T) {
 	}
 }
 
-// BenchmarkReadIntShapes is ReadInt64OrNull over 200 integers of one digit
-// count, each read starting where the one before it ended — the cursor chain a
-// generated decoder has from one member to the next — so a reader whose
-// cursor waits on its value (a counted word fold) pays here as it does in a
-// decode. Short counts are the small integers of instruments and random, nine
-// and ten citm's and golang_source's ids, thirteen a millisecond timestamp,
-// eighteen twitter's ids.
+// BenchmarkReadIntShapes reads 200 integers of one digit count, each starting where the last
+// ended, so a reader whose cursor waits on its value pays as it would in a decode.
 func BenchmarkReadIntShapes(b *testing.B) {
 	for _, nd := range []int{1, 3, 6, 9, 10, 13, 18} {
 		rng := rand.New(rand.NewSource(int64(nd)))

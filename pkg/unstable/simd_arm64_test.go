@@ -8,23 +8,9 @@ import (
 	"testing"
 )
 
-// TestIndexVariantsFlip differentially tests both dispatch arms of the four
-// arm64 scanners against the scalar oracle. The live-flag run in
-// TestIndexFunctionsMatchScalar only exercises whichever body the machine
-// selects, so on an SVE2 core the NEON routines — still the path every Apple
-// M-series and Neoverse N1/V1 CPU takes — would otherwise go untested, and on a
-// NEON-only core the SVE2 bodies cannot run at all. Mirrors the amd64 test of
-// the same name and TestSkipBlocksVariants' flag-flip pattern.
-//
-// Inputs: every target byte at every offset of a 320-byte clean base, so a match
-// lands at every position relative to a block boundary at any vector length
-// (16-, 32- or 64-byte blocks all divide into 320), plus random mixtures. The
-// boundary bytes are chosen to pin the exact edges each scanner disagrees on:
-// 0x20 (space) sits just past indexEscape's control-byte test and must never
-// match, and 0x7f/0x80 straddle indexEscapeNonASCII's ASCII edge.
-//
-// Lengths are swept separately in TestIndexArm64Lengths below; here the length
-// is fixed so the position sweep stays cheap.
+// TestIndexVariantsFlip tests the NEON and SVE2 scanners against the scalar oracle, as the
+// host runs only one of them. Every byte is tried at every offset of a 320-byte base, which
+// is a whole number of blocks at 16-, 32- and 64-byte vector lengths.
 func TestIndexVariantsFlip(t *testing.T) {
 	sve := useSVE2
 	defer func() { useSVE2 = sve }()
@@ -50,10 +36,8 @@ func TestIndexVariantsFlip(t *testing.T) {
 				if got, want := indexCloseOrEscape(b), indexCloseOrEscapeScalar(b); got != want {
 					t.Fatalf("%s: indexCloseOrEscape(%q@%d) = %d, want %d", v.name, c, pos, got, want)
 				}
-				// The offset form, on both bodies: a nonzero start moves the
-				// match relative to the peeled first block and the unrolled
-				// loop, which is exactly where the two bodies differ, and is
-				// how every caller actually uses the scanner.
+				// A nonzero start moves the match relative to the peeled first block and the
+				// unrolled loop, where the two bodies differ.
 				for _, start := range []int{1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129} {
 					if start > len(b) {
 						continue
@@ -100,13 +84,9 @@ func TestIndexVariantsFlip(t *testing.T) {
 	}
 }
 
-// TestIndexArm64Lengths sweeps every buffer length up to 200 with the target
-// byte at every position within it, for both dispatch arms. Length is the axis
-// the SVE2 bodies changed most: they have no scalar tail and no short-input
-// entry at all, covering the ragged end of the buffer with the WHILELO predicate
-// instead, so a length that leaves 1..VL-1 bytes in the final block is exactly
-// where a predicate mistake would show — including len 0, which must return 0
-// without loading anything.
+// TestIndexArm64Lengths sweeps every length up to 200 with the target at every position. The
+// SVE2 bodies cover the final partial block with a WHILELO predicate, and a length of 0 must
+// load nothing.
 func TestIndexArm64Lengths(t *testing.T) {
 	sve := useSVE2
 	defer func() { useSVE2 = sve }()

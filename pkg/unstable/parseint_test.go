@@ -7,10 +7,8 @@ import (
 	"testing"
 )
 
-// parseIntCorpus is every shape the length classification can take — each
-// boundary of the four folds (3/4, 8/9, 16/17, 19/20), both integer limits and
-// one past them, leading zeros long enough to matter, and every spelling that
-// is not an integer token.
+// parseIntCorpus covers each boundary of the length classification (3/4, 8/9, 16/17, 19/20),
+// the integer limits and one past them, leading zeros, and non-integer tokens.
 func parseIntCorpus() []string {
 	c := []string{
 		"", "0", "1", "9", "10", "99", "100", "999", "1000", "9999", "10000",
@@ -28,7 +26,6 @@ func parseIntCorpus() []string {
 		"null", `"1"`, "0x10", "1_000", "१२३", "abc", "1a", "a1", "+", "-", "++1",
 		"--1", "+-1", "-+1", "1-", "1+", "\x00", "1\x00", "\xff",
 	}
-	// Every length from 1 to 24 digits, so no fold boundary goes unvisited.
 	for n := 1; n <= 24; n++ {
 		s := ""
 		for i := 0; i < n; i++ {
@@ -43,9 +40,8 @@ func parseIntCorpus() []string {
 	return c
 }
 
-// wantInt is what strconv makes of s under this package's grammar: strconv's
-// own, except that a leading '+' is accepted before the digits (ParseUint's one
-// documented difference from strconv.ParseUint) and no underscores.
+// wantUint is strconv's answer, except that a leading '+' is accepted, which is
+// strconv.ParseUint's one difference from this package's.
 func wantUint(s string) (uint64, bool) {
 	t := s
 	if len(t) > 0 && t[0] == '+' {
@@ -86,9 +82,7 @@ func wantInt(s string) (int64, bool) {
 
 func TestParseIntMatchesStrconvUnstable(t *testing.T) {
 	for _, s := range parseIntCorpus() {
-		// make gives a slice whose capacity is exactly its length, so a load
-		// past the token's end would run past what the bounds checks and the
-		// race detector can see as owned.
+		// Capacity equals length, so that a load past the token's end leaves the slice.
 		tight := make([]byte, len(s))
 		copy(tight, s)
 		wu, wuok := wantUint(s)
@@ -104,8 +98,7 @@ func TestParseIntMatchesStrconvUnstable(t *testing.T) {
 	}
 }
 
-// TestParseIntLimits spells the boundaries out one by one: an accumulator that
-// wraps gets exactly these wrong and nothing else.
+// TestParseIntLimits spells out the boundaries, which a wrapping accumulator gets wrong.
 func TestParseIntLimits(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -146,9 +139,8 @@ func TestParseIntLimits(t *testing.T) {
 	}
 }
 
-// TestParseIntAtBufferEnd puts the token at the very end of its slice at every
-// length: the folds read four and eight bytes at a time, and a load that ran
-// past the token would read past the allocation here.
+// TestParseIntAtBufferEnd puts the token at the very end of its slice at every length, as the
+// folds load four and eight bytes at a time.
 func TestParseIntAtBufferEnd(t *testing.T) {
 	for n := 1; n <= 21; n++ {
 		s := ""

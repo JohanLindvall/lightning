@@ -6,8 +6,6 @@ import (
 	"unsafe"
 )
 
-// UnescapeStringCopy decodes exactly as UnescapeString does — same value,
-// same errors, invalid UTF-8 passed through — on every body shape.
 func TestUnescapeStringCopyMatchesUnescapeString(t *testing.T) {
 	bodies := []string{
 		``, `plain`, `a b`, `line\nbreak`, `quote\"inside`, `back\\slash`, `tab\there`,
@@ -31,9 +29,7 @@ func TestUnescapeStringCopyMatchesUnescapeString(t *testing.T) {
 	}
 }
 
-// The property the function exists for: the result never points into in,
-// on the escape-free path (where UnescapeString aliases) or the escaped one,
-// so overwriting the input afterwards changes nothing.
+// The result never points into in, so overwriting the input afterwards changes nothing.
 func TestUnescapeStringCopyNeverAliasesItsInput(t *testing.T) {
 	for _, s := range []string{`pod-name`, `pod\tname`, `x`} {
 		in := []byte(s)
@@ -52,9 +48,7 @@ func TestUnescapeStringCopyNeverAliasesItsInput(t *testing.T) {
 			t.Fatalf("UnescapeStringCopy(%q) changed when the input was overwritten: %q", s, got)
 		}
 	}
-	// And the contrast that makes this function necessary, pinned so it is
-	// a deliberate change on the day it moves: UnescapeString DOES alias an
-	// escape-free body.
+	// UnescapeString, by contrast, aliases an escape-free body.
 	in := []byte(`plain`)
 	s, err := UnescapeString(in)
 	if err != nil {

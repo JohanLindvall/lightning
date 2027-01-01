@@ -7,15 +7,9 @@ import (
 	"testing"
 )
 
-// TestIndexStructuralBodies holds both arm64 bodies of the structural scan —
-// the SVE2 one and the NEON one — to the scalar oracle directly, at every scan
-// start, as the amd64 test of the same name does for its two. The live-flag
-// tests reach only the host's body, and only through indexStructuralAt's
-// prescan, which enters the assembly at a start the prescan chose. The axes are
-// the ones each body has boundaries on: the byte value (MATCH's set and the
-// NEON nibble tables must each select exactly five of 256), the position
-// against the 16-byte block and the SVE2 two- and four-vector steps, the
-// ragged end (WHILELO's predicate, the NEON scalar tail), and the start.
+// TestIndexStructuralBodies holds the SVE2 and the NEON body to the scalar oracle directly,
+// at every start. The other tests reach only the host's preferred body, through
+// indexStructuralAt's prescan.
 func TestIndexStructuralBodies(t *testing.T) {
 	structural := func(c byte) bool {
 		return c == '{' || c == '}' || c == '[' || c == ']' || c == '"'
@@ -31,7 +25,6 @@ func TestIndexStructuralBodies(t *testing.T) {
 		}{"sve2", indexStructuralSVE2})
 	}
 	for _, body := range bodies {
-		// Every byte value at every position of a 131-byte buffer.
 		for v := 0; v < 256; v++ {
 			for pos := 0; pos < 131; pos++ {
 				b := make([]byte, 131)
@@ -49,9 +42,8 @@ func TestIndexStructuralBodies(t *testing.T) {
 			}
 		}
 
-		// Every length, every start, one structural byte at every position at
-		// or after the start (and none, and one before the start that must be
-		// ignored).
+		// Every length and start, with a structural byte at every position from the start on,
+		// none at all, and one before the start that must be ignored.
 		for n := 0; n <= 330; n++ {
 			base := make([]byte, n)
 			for k := range base {

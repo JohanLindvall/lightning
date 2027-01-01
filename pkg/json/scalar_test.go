@@ -7,9 +7,8 @@ import (
 	"unsafe"
 )
 
-// String is held to encoding/json's decode of the same token on every
-// escape the grammar has, and refuses everything that is not a string token
-// with ErrExpectString rather than a decode error or a silent empty.
+// String agrees with encoding/json on every escape and refuses anything but a string token
+// with ErrExpectString.
 func TestStringMatchesTheJSONDecode(t *testing.T) {
 	tokens := []string{
 		`""`, `"a"`, `"api"`, `"a b"`, `"line\nbreak"`, `"quote\"inside"`, `"back\\slash"`,
@@ -35,8 +34,7 @@ func TestStringMatchesTheJSONDecode(t *testing.T) {
 			t.Errorf("String(%q): err %v, want ErrExpectString", s, err)
 		}
 	}
-	// A bad escape inside a well-delimited token is the unescaper's error,
-	// not "not a string".
+	// A bad escape inside a well-delimited token is the unescaper's error.
 	for _, s := range []string{`"\x"`, `"\u12"`, `"\"`} {
 		_, err := String([]byte(s))
 		if err == nil || errors.Is(err, ErrExpectString) {
@@ -45,9 +43,8 @@ func TestStringMatchesTheJSONDecode(t *testing.T) {
 	}
 }
 
-// The aliasing rule is UnescapeString's and is part of the contract: an
-// escape-free token costs no copy, so the result points into raw; an escaped
-// one is fresh. Pinned so a change to either half is a deliberate one.
+// Aliasing is part of the contract: an escape-free result points into raw, an escaped one is
+// fresh.
 func TestStringAliasesExactlyWhenUnescapeStringDoes(t *testing.T) {
 	raw := []byte(`"plain"`)
 	s, err := String(raw)
@@ -81,8 +78,6 @@ func TestBool(t *testing.T) {
 	}
 }
 
-// The readers take what the walkers give: every string and bool an
-// ObjectEach hands back reads through them to the values DecodeAny holds.
 func TestScalarReadersAgreeWithDecodeAny(t *testing.T) {
 	doc := []byte(`{"s":"a\"b","e":"","u":"é","t":true,"f":false,"n":null,"i":7,"o":{},"a":[]}`)
 	want, err := DecodeAny(doc)

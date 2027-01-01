@@ -12,34 +12,24 @@ import (
 	"testing"
 )
 
-// kernelBody is one body of a number kernel the tests can select: use turns
-// the kernel on with that body, and refines says (for the decimal-array
-// kernel) that its Eisel-Lemire refines the product with the power's low word
-// where eiselLemire64 does, where a body without it declines those numbers.
-// The per-architecture floatRunBodies and validRunBodies list what the host
-// can run, and restoreKernels puts the host's flags back.
+// kernelBody is one selectable body of a number kernel. refines says that the decimal-array
+// kernel's Eisel-Lemire refines the product with the power's low word, as eiselLemire64
+// does; a body without it declines those numbers.
 type kernelBody struct {
 	name    string
 	refines bool
 	use     func()
 }
 
-// floatRunHost and floatRunLongHost are the host's useFloatRun and
-// useFloatRunLong, which the tests flip to run the scalar loop and every
-// kernel body — never turning on one the CPU lacks.
+// The host's dispatch flags: a test must never turn on a kernel the CPU lacks.
 var floatRunHost, floatRunLongHost = useFloatRun, useFloatRunLong
 
-// floatRunOff turns the decimal-array kernel off for a reference run: the
-// batch loops (useFloatRun), and the points walk and the fixed-array reader
-// (useFloatRunLong). Clearing only the first leaves the second's readers on
-// the kernel, and a reference that uses the kernel compares it with itself.
+// floatRunOff selects the scalar loops for a reference run. useFloatRunLong must go too: the
+// points walk and the fixed-array reader dispatch on it alone.
 func floatRunOff() { useFloatRun, useFloatRunLong = false, false }
 
-// checkFloatRun decodes data[i:] with the SIMD decimal-run kernel off and
-// with each body, into a fresh (presized) target and into a reused one whose
-// capacity fills part-way, and reports any difference in the values —
-// compared bit for bit, so a -0 against a 0 or a last-place rounding
-// difference fails — the end, or the error.
+// checkFloatRun holds each kernel body to the scalar loop on data[i:], into a fresh target
+// and into a reused one whose capacity fills part-way. Values are compared bit for bit.
 func checkFloatRun(t *testing.T, data []byte, i int) {
 	t.Helper()
 	defer restoreKernels()
@@ -72,13 +62,10 @@ func checkFloatRun(t *testing.T, data []byte, i int) {
 	}
 }
 
-// walkFloatRun runs the kernel alone over the array whose elements start at
-// data[i], resuming after each element it hands back, and holds it to want:
-// every value it writes must be want's, bit for bit, every element it hands
-// back must be one it declines by design (kernelDeclines, for the body), and
-// it must reach the array's ']' itself. It returns how many it converted. A
-// kernel that stopped early, or handed back what it converts, would pass a
-// differential against the scalar loop untouched.
+// walkFloatRun runs the kernel alone over the array whose elements start at data[i],
+// resuming after each element it hands back, and returns how many it converted. A
+// differential cannot see a kernel that stops early, so every element handed back must be
+// one the body declines by design (kernelDeclines).
 func walkFloatRun(t *testing.T, name string, data []byte, i int, want []float64, refines bool) int {
 	t.Helper()
 	out := make([]float64, len(want)+1)
@@ -119,12 +106,8 @@ func walkFloatRun(t *testing.T, name string, data []byte, i int, want []float64,
 	}
 }
 
-// TestFloatRunMatchesScalar holds the kernel to the scalar loop over generated
-// arrays mixing every element shape it takes (1-15 digits split every way
-// around the '.', signs, leading zeros, integers) with every shape it must hand
-// back (exponents, 16+ digits, '+', null, a '.' without digits, garbage), every
-// separator and whitespace shape, and every way of ending (']' after
-// whitespace, a trailing comma, truncation, a stray byte).
+// TestFloatRunMatchesScalar mixes every element shape the kernel takes with every shape it
+// must hand back, over every separator, whitespace and array ending.
 func TestFloatRunMatchesScalar(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	digitsN := func(n int) string {
@@ -200,11 +183,8 @@ func TestFloatRunMatchesScalar(t *testing.T) {
 	}
 }
 
-// TestFloatRunShapes converts every (integer digits, fraction digits) split
-// the kernel takes, with and without a sign, at every lane of the window
-// (a leading run of whitespace moves the number), and holds the value to
-// strconv.ParseFloat bit for bit: each is Clinger's exact fast path, and a
-// wrong shuffle control, a wrong divisor or a lost sign changes a bit.
+// TestFloatRunShapes checks every (integer digits, fraction digits) split, signed and
+// unsigned, at every lane of the window, against strconv.ParseFloat bit for bit.
 func TestFloatRunShapes(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
@@ -259,18 +239,15 @@ func TestFloatRunShapes(t *testing.T) {
 	}
 }
 
-// TestFloatRunWindows drives the kernel through long uniform arrays of every
-// separator style and number shape, at every alignment of its 64-byte window
-// and 48-byte step, and requires it to take the whole array: a kernel that
-// stopped early would be invisible to the differential.
+// TestFloatRunWindows requires the kernel to take long uniform arrays whole, at every
+// alignment of its 64-byte window and 48-byte step.
 func TestFloatRunWindows(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
 	}
 	defer restoreKernels()
 	seps := []string{",", ", ", " ,", " , ", ",\n", ",\n        ", ",\n                        ", ",\t"}
-	// Short shapes (CONVERT) and long ones (16-19 digits: the gather and
-	// Eisel-Lemire), each a different split around the '.'.
+	// Short shapes (Clinger) and long ones (16-19 digits: Eisel-Lemire).
 	shapes := []struct{ l1, l2 int }{{1, 0}, {1, 1}, {1, 12}, {2, 6}, {3, 3}, {1, 14}, {8, 7}, {15, 0},
 		{2, 15}, {3, 14}, {1, 17}, {16, 0}, {9, 10}, {1, 18}, {18, 1}, {4, 15}}
 	digits := rand.New(rand.NewSource(71))
@@ -284,9 +261,8 @@ func TestFloatRunWindows(t *testing.T) {
 				if k > 0 {
 					b.WriteString(sep)
 				}
-				// Random digits, so that a long shape's mantissa is past 2^53
-				// (Eisel-Lemire) as often as a coordinate's is, and a short
-				// one's leading digit is sometimes a zero.
+				// Random digits put a long shape's mantissa past 2^53 and give a short one
+				// an occasional leading zero.
 				var v strings.Builder
 				if k%3 == 0 {
 					v.WriteByte('-')
@@ -303,10 +279,8 @@ func TestFloatRunWindows(t *testing.T) {
 			b.WriteString("]")
 			arr := b.String()
 			for lead := 0; lead < 64; lead += 1 + lead/8 {
-				// Half the arrays are followed by more of the document in the
-				// same window, as they are inside an object: the comma after
-				// the ']' is not the last element's, and the kernel must
-				// still close the array itself.
+				// In half the arrays the window continues past the ']', so that a later comma
+				// could be taken for the last element's.
 				tail := strings.Repeat(" ", 96)
 				if lead%2 == 1 {
 					tail = `, "next": [1, 2], "x": 3}` + tail
@@ -325,8 +299,8 @@ func TestFloatRunWindows(t *testing.T) {
 	}
 }
 
-// TestFloatRunRandomValues is a value fuzz: two million random numbers of the
-// kernel's shape, in arrays, each compared bit for bit with strconv.
+// TestFloatRunRandomValues compares random numbers of the kernel's shape with strconv, bit
+// for bit.
 func TestFloatRunRandomValues(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
@@ -375,21 +349,15 @@ func testFloatRunRandomValues(t *testing.T, refines bool) {
 		b.WriteString("]" + strings.Repeat(" ", 96))
 		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), []byte(b.String()), 1, want, refines)
 	}
-	// Declines are Eisel-Lemire's rare cases: the halfway values and, for a
-	// body that does not refine, the products eiselLemire64 refines.
+	// Declines are the halfway values and, for a body that does not refine, the products
+	// eiselLemire64 refines.
 	if took < iters*per*99/100 {
 		t.Fatalf("the kernel converted %d of %d numbers; declines should be rare", took, iters*per)
 	}
 }
 
-// TestFloatRunStopsAtSign pins where the kernel stops on an element that
-// begins with a '-': at the '-' itself, whatever made it stop — the output
-// being full, an exponent, a '.' without digits, a non-digit. The kernel
-// measures an element past its sign before it decides, and a stop that left
-// the cursor there would hand the scalar loop the digits alone: a negative
-// number read back as positive, silently. (The first version did exactly that
-// when the output filled up, and only a target whose presize had failed ever
-// reached it.)
+// TestFloatRunStopsAtSign pins that the kernel never stops past an element's '-', whatever
+// made it stop: the scalar loop would read the remaining digits as a positive number.
 func TestFloatRunStopsAtSign(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
@@ -426,12 +394,8 @@ func testFloatRunStopsAtSign(t *testing.T) {
 		out := make([]float64, c.avail)
 		data := []byte(c.in + pad)
 		n, p, closed := parseFloatRun(data, 1, out)
-		// wantP is the element's first byte that is not whitespace, which is
-		// where a kernel that measured the element stops (amd64). One that
-		// stops at the element without measuring it (arm64, whose capacity
-		// bound is per block) returns the start of its region instead. Both
-		// are states the scalar loop resumes from, since it skips whitespace
-		// first; what must not happen is a p past the '-'.
+		// wantP is the element's first non-whitespace byte, where amd64 stops. arm64 may
+		// stop at the start of the whitespace before it, which the scalar loop skips.
 		if p < c.wantP && len(bytes.TrimLeft(data[p:c.wantP], " \t\n\r")) == 0 {
 			p = c.wantP
 		}
@@ -441,17 +405,9 @@ func testFloatRunStopsAtSign(t *testing.T) {
 	}
 }
 
-// TestFloatRunEiselLemire is the long conversion's own fuzz, for every body:
-// arrays of 16- to 19-digit numbers — past Clinger, so nearly every one takes
-// the Eisel-Lemire arm — split every way around the '.', some with leading
-// zeros that bring the mantissa back under 2^53, each decoded with the kernel
-// and compared bit for bit with strconv. The kernel may decline an element
-// (one eiselLemire64 would refine, for a body that does not, or decline),
-// which the scalar loop then converts; the values must come out the same
-// either way. It then walks each array with the kernel alone, and every
-// element handed back must be one of those by the assembly's own conditions
-// (kernelDeclines) — a body that declined all it saw would pass the
-// comparison.
+// TestFloatRunEiselLemire fuzzes the long conversion with 16- to 19-digit numbers, some with
+// leading zeros that bring the mantissa back under 2^53. walkFloatRun then checks that the
+// kernel converted all but the elements it declines by design.
 func TestFloatRunEiselLemire(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
@@ -523,37 +479,24 @@ func testFloatRunEiselLemire(t *testing.T, refines bool) {
 				t.Fatalf("iteration %d element %d: %v (%#x), want %v (%#x)", it, k, s[k], math.Float64bits(s[k]), want[k], math.Float64bits(want[k]))
 			}
 		}
-		// What the kernel alone takes, resuming after each element it hands
-		// back — and every one it hands back must be a number it declines by
-		// design (kernelDeclines).
 		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), data, 1, want, refines)
 		total += per
 	}
-	// The refusals are the Eisel-Lemire cases eiselLemire64 refines. They are
-	// not uniform: a value exactly representable in binary (a fraction of .5,
-	// .25, .125, …) is just undershot by the truncated power of ten, which
-	// leaves the product's low bits all ones — so a one-digit fraction declines
-	// 9% of the time, two digits 2.5%, three 0.6%, and fifteen (a canada
-	// coordinate) 0.13%. This generator's short fractions put it near 1%.
+	// Declines are not uniform: a value exactly representable in binary is just undershot by
+	// the truncated power of ten, leaving the product's low bits all ones, so short fractions
+	// decline more often.
 	if took < total*98/100 {
 		t.Fatalf("the kernel converted %d of %d numbers; declines should be rare", took, total)
 	}
-	// (A body that refines still declines here about as often as one that
-	// does not: this generator's long integers — a 17-digit integer above 2^53
-	// lies on a double or exactly halfway between two, half the odd ones —
-	// are Eisel-Lemire's halfway cases, which every body hands back. What
-	// tells the bodies apart is walkFloatRun's per-element check.)
+	// A body that refines still declines the halfway cases among the long integers, so this
+	// rate does not tell the bodies apart; walkFloatRun does.
 }
 
-// kernelDeclines reports whether a kernel body's long conversion (the amd64
-// AVX2 body's LONGTAIL2 and the VBMI body's LONGCONV, the arm64 kernel's)
-// hands the number s (of that shape: a sign, digits, a '.' and digits, 19
-// digits at most) back to the scalar loop by design. Every body declines an
-// exact halfway value. Where eiselLemire64 would refine the product with the
-// power's low word — its low nine bits all ones and xLo + man wrapping — a
-// body that refines does as eiselLemire64 does and declines only a product
-// still ambiguous after it, and one that does not (the VBMI body) declines.
-// The conditions are the assembly's, restated.
+// kernelDeclines reports whether a kernel body's long conversion (LONGTAIL2, LONGCONV or the
+// arm64 kernel's) hands s back by design. It restates the assembly's conditions: every body
+// declines an exact halfway value; where eiselLemire64 would refine the product (low nine
+// bits all ones and xLo + man wrapping), a refining body declines only if it is still
+// ambiguous afterwards, and any other body declines outright.
 func kernelDeclines(s string, refines bool) bool {
 	s = strings.TrimPrefix(s, "-")
 	ip, fp, _ := strings.Cut(s, ".")
@@ -582,8 +525,7 @@ func kernelDeclines(s string, refines bool) bool {
 	return xLo == 0 && xHi&0x1FF == 0 && (xHi>>(msb+9))&3 == 1
 }
 
-// needsRefine reports whether eiselLemire64 refines the number s's product
-// with the power's low word — the numbers the amd64 kernel declines.
+// needsRefine reports whether eiselLemire64 refines s's product with the power's low word.
 func needsRefine(s string) bool {
 	s = strings.TrimPrefix(s, "-")
 	ip, fp, _ := strings.Cut(s, ".")
@@ -596,17 +538,9 @@ func needsRefine(s string) bool {
 	return xHi&0x1FF == 0x1FF && xLo+man < man
 }
 
-// TestFloatRunRefines holds the Eisel-Lemire refinement of the bodies that
-// make it (the amd64 AVX2 body, the arm64 kernel) to strconv: numbers of the
-// shape canada is full of — a six-decimal value printed back to 17 digits,
-// "46.851662000000033" — filtered to the ones whose product needs the power's
-// low word, each of which the kernel must convert itself, in the flat walk and
-// the points walk, bit for bit. A declined number would still decode
-// correctly, through the scalar loop, so what this pins is that the kernel does
-// not hand these back — for this shape the refinement only confirms the high
-// product. The refinement's arithmetic, where it changes the result, is
-// TestFloatRunEiselLemire's: dropping it, or never declining after it, each
-// put a 1-ulp error there.
+// TestFloatRunRefines pins that a refining body converts the numbers needing the power's low
+// word itself, in the flat and the points walk. Declining them would still decode correctly,
+// so no differential would notice.
 func TestFloatRunRefines(t *testing.T) {
 	defer restoreKernels()
 	ran := false
@@ -626,8 +560,8 @@ func testFloatRunRefines(t *testing.T) {
 	rng := rand.New(rand.NewSource(46))
 	var nums []string
 	for tries := 0; len(nums) < 2000 && tries < 2000000; tries++ {
-		// A six-decimal coordinate stored as a double and printed back with
-		// fifteen fraction digits: canada's "43.420273000000009".
+		// A six-decimal coordinate printed back with fifteen fraction digits, such as
+		// "43.420273000000009".
 		v, _ := strconv.ParseFloat(fmt.Sprintf("%d.%06d", rng.Intn(360)-180, rng.Intn(1000000)), 64)
 		num := strconv.FormatFloat(v, 'f', 15, 64)
 		if len(strings.Trim(strings.ReplaceAll(strings.TrimPrefix(num, "-"), ".", ""), "0")) > 19 {
@@ -658,12 +592,8 @@ func testFloatRunRefines(t *testing.T) {
 	}
 }
 
-// TestFloatRunFixedArrays holds DecodeFloat64Array to itself with the kernel
-// off, through every body, for fixed arrays of 1 to 5 slots over JSON arrays
-// shorter than, equal to and longer than them (the extras are skipped), of
-// every element shape the kernel takes or refuses: the reader hands the
-// kernel the array's remaining slots, and a coordinate point is one call
-// closed at its ']'.
+// TestFloatRunFixedArrays holds DecodeFloat64Array to itself with the kernel off, over JSON
+// arrays shorter than, equal to and longer than the target.
 func TestFloatRunFixedArrays(t *testing.T) {
 	defer restoreKernels()
 	rng := rand.New(rand.NewSource(77))
@@ -710,11 +640,8 @@ func TestFloatRunFixedArrays(t *testing.T) {
 	}
 }
 
-// BenchmarkFloatRunShapes is the kernel alone over 4000-element arrays of one
-// number shape each: the short decimals of mesh and numbers (Clinger in the
-// AVX2 body's conversion) and the 17-digit coordinates of canada and
-// large-json (the VBMI body's gather and Eisel-Lemire), compact and
-// ", "-separated.
+// BenchmarkFloatRunShapes runs the kernel alone: short decimals (Clinger) and 17-digit
+// coordinates (Eisel-Lemire), compact and ", "-separated.
 func BenchmarkFloatRunShapes(b *testing.B) {
 	if !useFloatRun {
 		b.Skip("no SIMD decimal-run kernel on this machine")
@@ -745,12 +672,9 @@ func BenchmarkFloatRunShapes(b *testing.B) {
 	}
 }
 
-// TestFloatRunRoundsIntoExponent holds the VBMI body to strconv on numbers
-// whose Eisel-Lemire mantissa rounds up to 2^53 — just under a power of two —
-// which LONGCONV absorbs with no test of its own: the carry out of the
-// mantissa lands in the exponent field (see the macro's comment). Each must
-// be converted by the kernel itself, not handed back, or the carry path would
-// go untested; both walks, flat and points, are checked.
+// TestFloatRunRoundsIntoExponent covers mantissas that round up to 2^53, where LONGCONV lets
+// the carry land in the exponent field. The kernel must convert each itself, or the carry
+// path would go untested.
 func TestFloatRunRoundsIntoExponent(t *testing.T) {
 	if len(floatRunBodies()) == 0 {
 		t.Skip("no SIMD decimal-run kernel on this machine")
@@ -794,12 +718,8 @@ func testFloatRunRoundsIntoExponent(t *testing.T, refines bool) {
 	}
 }
 
-// BenchmarkDecodeFloat64Array is the fixed-array reader over the fields it
-// serves outside a ring — a [3]float64 of short decimals (a position, a
-// colour), a [2]float64 coordinate of 17-digit numbers, and a pretty-printed
-// [3]float64 — with the kernel on (the host's) and off (the scalar loop), so
-// the one call per array can be weighed against the per-number scans it
-// replaces.
+// BenchmarkDecodeFloat64Array compares the fixed-array reader with the kernel on and off,
+// since one call per array has little to amortize.
 func BenchmarkDecodeFloat64Array(b *testing.B) {
 	defer restoreKernels()
 	pad := strings.Repeat(" ", 96)

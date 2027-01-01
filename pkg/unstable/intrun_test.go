@@ -11,17 +11,9 @@ import (
 	"testing"
 )
 
-// TestIntRunMatchesScalar is the SIMD integer-run kernel's contract: with
-// useIntRun on and off, DecodeIntSlice/DecodeUintSlice must return the same
-// values, the same end and the same error on every input, because the kernel
-// only ever consumes elements the scalar loop would have read identically and
-// hands everything else back at a loop-top position. The generator drives
-// every digit count at every block offset (element lengths 1-12 with random
-// separators shift the offsets), signs, nulls, decimals, exponents, long ids,
-// every whitespace shape (none, one space, a tab, a newline-and-indent run
-// longer than a block), trailing commas, missing commas, garbage bytes, a
-// truncated array, arrays that end within a block of the buffer's end, and
-// a reused target whose capacity fills mid-run.
+// TestIntRunMatchesScalar is the integer-run kernel's contract: with useIntRun on and off,
+// the slice decoders return the same values, end and error. The kernel consumes only elements
+// the scalar loop would read identically and hands the rest back at a loop-top position.
 func TestIntRunMatchesScalar(t *testing.T) {
 	if !useIntRun {
 		t.Skip("no SIMD integer-run kernel on this machine")
@@ -53,7 +45,6 @@ func TestIntRunMatchesScalar(t *testing.T) {
 	seps := []string{",", ",", ",", ", ", " ,", " , ", ",\t", ",\n", ",\n                ", ",\r\n  ", " ", ",,", ""}
 	closes := []string{"]", "]", " ]", "\n]", ",]", " , ]", "", "]]", "}"}
 	var inputs []string
-	// Hand-picked shapes first.
 	inputs = append(inputs,
 		"[]", "[ ]", "[1]", "[1,2]", "[12345678]", "[123456789]", "[0,0,-0]",
 		"[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]",
@@ -84,9 +75,8 @@ func TestIntRunMatchesScalar(t *testing.T) {
 		inputs = append(inputs, b.String())
 	}
 	for _, in := range inputs {
-		// The array at a random offset in a buffer with random padding after
-		// it, so the kernel's lookahead limit (16 bytes on amd64, 64 on arm64)
-		// falls at every distance from the array's end.
+		// Random padding puts the kernel's lookahead limit (16 bytes on amd64, 64 on arm64) at
+		// every distance from the array's end.
 		lead := strings.Repeat(" ", rng.Intn(5))
 		var trail string
 		if rng.Intn(3) > 0 {
@@ -106,9 +96,8 @@ func digits(rng *rand.Rand, n int) string {
 	return b.String()
 }
 
-// checkIntRunKinds decodes data[i:] as every integer kind with the kernel
-// enabled and disabled, into fresh targets and into targets whose backing
-// fills partway through, and reports any difference.
+// checkIntRunKinds decodes data[i:] as every integer kind with the kernel on and off and
+// reports any difference.
 func checkIntRunKinds(t *testing.T, data []byte, i int) {
 	t.Helper()
 	type res struct {
@@ -150,8 +139,8 @@ func checkIntRunKinds(t *testing.T, data []byte, i int) {
 			var s []uint8
 			return func() (int, error) { return DecodeUintSlice(&s, data, i) }, func() any { return s }
 		}},
-		// Reused targets: the kernel must respect the spare capacity and the
-		// scalar loop grow past it, for both the direct and the scratch path.
+		// Reused targets: the kernel must respect the spare capacity and the scalar loop grow
+		// past it, for both the direct and the scratch path.
 		{"int64-cap3", func() (func() (int, error), func() any) {
 			s := make([]int64, 1, 3)
 			return func() (int, error) { return DecodeIntSlice(&s, data, i) }, func() any { return s }
@@ -175,8 +164,8 @@ func checkIntRunKinds(t *testing.T, data []byte, i int) {
 	}
 }
 
-// TestParseIntRunDirect pins the kernel's own contract on a few shapes: what
-// it writes, where it stops, and the closed flag.
+// TestParseIntRunDirect pins what the kernel itself writes, where it stops, and the closed
+// flag.
 func TestParseIntRunDirect(t *testing.T) {
 	if !useIntRun {
 		t.Skip("no SIMD integer-run kernel on this machine")
@@ -215,8 +204,7 @@ func TestParseIntRunDirect(t *testing.T) {
 			t.Errorf("parseIntRun(%q): got %v p=%d closed=%d, want %v p=%d closed=%d", c.in, got, p, closed, c.want, c.p, c.closed)
 		}
 	}
-	// Every (offset, length) shuffle-table row: an L-digit number at block
-	// offset b, reached by padding with b leading spaces of a fresh call.
+	// Every (offset, length) shuffle-table row: an L-digit number after b leading spaces.
 	for b := 0; b < 16; b++ {
 		for l := 1; l <= 8 && b+l < 16; l++ {
 			num := fmt.Sprintf("%0*d", l, 1234567890%pow10i(l))
@@ -242,8 +230,8 @@ func pow10i(n int) int {
 	return r
 }
 
-// intRunArray is a JSON array of n four-digit-or-shorter integers with sep
-// between them, padded so neither kernel's lookahead runs out.
+// intRunArray is a JSON array of n integers of at most four digits, padded so neither
+// kernel's lookahead runs out.
 func intRunArray(n int, sep string) []byte {
 	var b strings.Builder
 	b.WriteByte('[')
@@ -258,10 +246,8 @@ func intRunArray(n int, sep string) []byte {
 	return []byte(b.String())
 }
 
-// BenchmarkDecodeIntSliceRun measures DecodeIntSlice on a 4000-element array
-// of short integers, compact and ", "-separated, with the SIMD run kernel on
-// and (where it exists) off; the kernel-only row is the assembly alone. This
-// is the micro that sized the kernel (AGENTS.md).
+// BenchmarkDecodeIntSliceRun measures DecodeIntSlice on a long array of short integers with
+// the kernel on and off, and the kernel alone.
 func BenchmarkDecodeIntSliceRun(b *testing.B) {
 	for _, sep := range []string{",", ", "} {
 		data := intRunArray(4000, sep)
@@ -302,13 +288,7 @@ func BenchmarkDecodeIntSliceRun(b *testing.B) {
 	}
 }
 
-// BenchmarkParseIntRunShapes is the kernel alone over arrays of one element
-// length each, 4000 elements a run: the instrument that shaped the arm64
-// kernel (AGENTS.md). Two elements a block that never straddled
-// a 16-byte block against two that always did exposed the block-to-block
-// address chain, and the per-element counts under perf stat then said what
-// the walk was bound by after each change. The scalar loop is not run here;
-// DecodeIntSliceRun has that comparison.
+// BenchmarkParseIntRunShapes runs the kernel alone over arrays of one element length each.
 func BenchmarkParseIntRunShapes(b *testing.B) {
 	if !useIntRun {
 		b.Skip("no SIMD integer-run kernel on this machine")
@@ -316,9 +296,7 @@ func BenchmarkParseIntRunShapes(b *testing.B) {
 	for _, sh := range []struct{ num, sep string }{
 		{"1", ","}, {"12", ","}, {"123", ","}, {"1234", ","}, {"123456", ","}, {"1234567", ","}, {"1234", ", "},
 	} {
-		// 4000 elements, the last one closed by ']' with no separator after
-		// it (a separator there would be a trailing comma, which the kernel
-		// rightly stops in front of).
+		// No separator after the last element: the kernel stops in front of a trailing comma.
 		data := []byte(strings.Repeat(sh.num+sh.sep, 3999) + sh.num + "]" + strings.Repeat(" ", 80))
 		out := make([]int64, 4000)
 		b.Run(strconv.Quote(sh.num+sh.sep), func(b *testing.B) {
@@ -332,17 +310,10 @@ func BenchmarkParseIntRunShapes(b *testing.B) {
 	}
 }
 
-// TestIntRunWindows drives the kernel through long uniform arrays of every
-// separator style and element length, starting at every alignment of the
-// amd64 kernel's 64-byte window and 48-byte step (and of arm64's), so that an
-// element's comma, its whitespace and the array's ']' each land at every lane
-// of a window, a step happens at every cursor position in the last 16 bytes,
-// and the region-too-long-for-the-stride restart runs for the separators whose
-// elements are longer than 16 bytes. Each array is held to the scalar loop
-// through every integer kind, and the kernel alone must take all of it: a
-// kernel that stopped early would be invisible to the differential, the
-// scalar loop reading the rest correctly and only slower (amd64 only: see
-// the note in the loop).
+// TestIntRunWindows runs long uniform arrays at every alignment of the 64-byte window and
+// 48-byte step, so that commas, whitespace and the ']' land at every lane. Elements longer
+// than 16 bytes restart the window. On amd64 the kernel alone must also take the whole array,
+// since the differential cannot see it stop early.
 func TestIntRunWindows(t *testing.T) {
 	if !useIntRun {
 		t.Skip("no SIMD integer-run kernel on this machine")
@@ -364,10 +335,8 @@ func TestIntRunWindows(t *testing.T) {
 			b.WriteString("]")
 			arr := b.String()
 			for lead := 0; lead < 64; lead += 1 + lead/8 {
-				// Half the arrays are followed by more of the document in the
-				// same window, as they are inside an object: the comma after
-				// the ']' is not the last element's, and the kernel must
-				// still close the array itself.
+				// In half the arrays the window continues past the ']', so that a later comma
+				// could be taken for the last element's.
 				tail := strings.Repeat(" ", 80)
 				if lead%2 == 1 {
 					tail = `, "next": [1, 2], "x": 3}` + tail
@@ -375,10 +344,8 @@ func TestIntRunWindows(t *testing.T) {
 				data := []byte(strings.Repeat(" ", lead) + arr + tail)
 				checkIntRunKinds(t, data, lead)
 				if runtime.GOARCH != "amd64" {
-					// arm64's kernel hands an element region longer than its
-					// 16 lanes of slack back to the scalar loop, which the
-					// differential above covers; amd64's restarts its window
-					// at such an element and so must take every one.
+					// arm64's kernel hands an element region longer than its 16 lanes of slack
+					// back to the scalar loop; amd64's restarts its window there.
 					continue
 				}
 				useIntRun = true
@@ -392,11 +359,8 @@ func TestIntRunWindows(t *testing.T) {
 	}
 }
 
-// BenchmarkDecodeIntSliceShort decodes a short integer array — the shape of
-// twitter_status's two-element indices and marine_ik's eleven-element keys —
-// into a fresh (presized) target with the SIMD run kernel on and off. It is
-// what intRunMinSlots is derived from: below the break-even the kernel's
-// per-call cost is not repaid.
+// BenchmarkDecodeIntSliceShort decodes short arrays into a fresh presized target with the
+// kernel on and off. intRunMinSlots is derived from its break-even.
 func BenchmarkDecodeIntSliceShort(b *testing.B) {
 	for _, n := range []int{2, 3, 4, 6, 8, 12} {
 		var sb strings.Builder

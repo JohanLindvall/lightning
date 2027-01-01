@@ -31,8 +31,8 @@ DATA frSpace<>+16(SB)/8, $0x2020202020202020
 DATA frSpace<>+24(SB)/8, $0x2020202020202020
 GLOBL frSpace<>(SB), RODATA|NOPTR, $32
 
-// The digit folds, as in parseIntRunAVX2, and the weights that join the two
-// eight-digit halves in double precision: [1e8, 1].
+// The digit folds, as in intrun_amd64.s, and the weights [1e8, 1] that join the two
+// eight-digit halves in double precision.
 DATA frW10<>+0(SB)/8, $0x010a010a010a010a
 DATA frW10<>+8(SB)/8, $0x010a010a010a010a
 GLOBL frW10<>(SB), RODATA|NOPTR, $16
@@ -49,9 +49,8 @@ DATA frJoin<>+0(SB)/8, $0x4197d78400000000 // 1e8
 DATA frJoin<>+8(SB)/8, $0x3ff0000000000000 // 1.0
 GLOBL frJoin<>(SB), RODATA|NOPTR, $16
 
-// CLASSIFY builds the window's three 64-bit lane masks from Y0 (bytes 0-31)
-// and Y1 (32-63): R11 = NOT a digit, R12 = a comma, R13 = NOT whitespace
-// (<= 0x20).
+// CLASSIFY builds the window's three 64-bit lane masks from Y0 (bytes 0-31) and Y1
+// (32-63): R11 = not a digit, R12 = a comma, R13 = not whitespace (<= 0x20).
 #define CLASSIFY \
 	VPSUBB    Y4, Y0, Y2   \
 	VPMINUB   Y5, Y2, Y3   \
@@ -80,11 +79,8 @@ GLOBL frJoin<>(SB), RODATA|NOPTR, $16
 	NOTQ      R11          \
 	NOTQ      R13
 
-// CLOSES builds the window's ']' lane mask in BX, for the last element when
-// no comma is left after the cursor. (When one is, and it is the enclosing
-// container's, the ']' is the first non-whitespace byte after the element and
-// wsBeforeComma finds it there; computing this mask for every window instead
-// cost the integer kernel up to 0.7 cycles an element.)
+// CLOSES builds the window's ']' lane mask in BX. The walks use it only when no comma is
+// left after the cursor.
 #define CLOSES \
 	VPCMPEQB  frClose<>(SB), Y0, Y2 \
 	VPMOVMSKB Y2, BX       \
@@ -93,17 +89,15 @@ GLOBL frJoin<>(SB), RODATA|NOPTR, $16
 	SHLQ      $32, AX      \
 	ORQ       AX, BX
 
-// LPARSE measures the number whose region starts at window lane CX and ends
-// at a delimiter lane (a comma or the ']', in BX): CX = s, its first digit
-// (whitespace and a '-' before it skipped, DI = 1 for the '-'), AX = L1
-// integer digits, R14 = L2 fraction digits (0 without a '.'), DX = e, the lane
-// after the number. The delimiter is neither whitespace nor a digit, so every
-// lane this measures is at or below it — below 64 — which is what keeps the
-// shift counts and the byte loads in the window. It rejects only what no body
-// converts, jumping to bad: no integer digit, or a '.' with no digit after it.
-// The digit count is the caller's to test: at most 15 is CONVERT's, 16-19 the
-// long conversion's, and anything longer is handed back. (TZCNT sets ZF from
-// its result, so a zero-length digit run needs no test of its own.)
+// LPARSE measures the number whose region starts at window lane CX and ends at a
+// delimiter lane (a comma or the ']', in BX). Out: CX = s, its first digit, past any
+// whitespace and '-' (DI = 1 for the '-'); AX = L1 integer digits; R14 = L2 fraction
+// digits (0 without a '.'); DX = e, the lane after the number. The delimiter is neither
+// whitespace nor a digit, so every lane measured is at or below it, which keeps the shift
+// counts below 64 and the byte loads in the window.
+//
+// It jumps to bad on no integer digit or a '.' with no digit after it. The caller tests
+// the digit count. TZCNT sets ZF from its result.
 #define LPARSE(bad, nofrac, parsed) \
 	SHRXQ   CX, R13, AX           \
 	TZCNTQ  AX, AX                \
@@ -127,15 +121,12 @@ GLOBL frJoin<>(SB), RODATA|NOPTR, $16
 nofrac:                           \
 parsed:
 
-// CONVERT folds the digits PARSE measured and stores ±mantissa / 10^L2 at
-// out[R10]. The sixteen bytes at s hold the integer digits, the '.', and the
-// fraction digits; the (L1, L2) control right-aligns the L1+L2 digits with
-// zeros in front and drops the '.', the folds give the top and bottom eight
-// digits as two dwords, and with at most 15 digits the top half is below 1e7,
-// so hi*1e8 + lo is exact in double precision. The divide by the exact power
-// 10^L2 (L2 <= 14) is then one correctly rounded IEEE operation on two exact
-// operands — Clinger's fast path, which is what strconv returns — and the
-// divisor carries the sign, so -0 comes out as -0. AX, DI, R14 are clobbered.
+// CONVERT stores ±mantissa / 10^L2 at out[R10] for a number LPARSE measured at 15 digits
+// or fewer. The (L1, L2) control right-aligns the digits of the sixteen bytes at s and
+// drops the '.'; the folds give the top and bottom eight digits as two dwords. The top
+// half is below 1e7, so hi*1e8 + lo is exact, and dividing it by the exact 10^L2 is
+// correctly rounded (Clinger). The divisor carries the sign, so -0 stays -0. Clobbers AX,
+// DI, R14, X2, X3.
 #define CONVERT \
 	VMOVDQU    (SI)(CX*1), X2       \
 	VPSUBB     X4, X2, X2           \
@@ -157,11 +148,8 @@ parsed:
 	VMOVSD     X2, (R8)(R10*8)      \
 	INCQ       R10
 
-// LONGFOLD folds a long number's digits, right-aligned into lanes 0-23 of Y12
-// (lanes 24-31 zero), into its mantissa in CX: the three multiply-add folds
-// leave the eight-digit groups hi8 and mid8 in the low lane's first two dwords
-// and lo8 in the high lane's first, and at most 19 digits join in a general
-// register below 10^19 < 2^64. AX and DX are clobbered, and X13.
+// LONGFOLD folds a long number's digits, right-aligned in lanes 0-23 of Y12 (lanes 24-31
+// zero), into its mantissa in CX: below 10^19, so it fits 64 bits. Clobbers AX, DX, X13.
 #define LONGFOLD \
 	VPMADDUBSW Y8, Y12, Y12 \
 	VPMADDWD Y9, Y12, Y12 \
@@ -177,17 +165,11 @@ parsed:
 	IMUL3Q  $100000000, CX, CX \
 	ADDQ    DX, CX // the mantissa, below 10^19
 
-// LONGGATHER2 is the AVX2 body's digit gather for a number of 16 to 19 digits
-// (AX = L1, R9 = L1+L2, CX = s, DX = e): into lanes 0-23 of Y12, right-aligned
-// with zeros in front and the '.' dropped, the layout LONGFOLD takes. There is
-// no two-register byte permute below AVX-512 VBMI, and VPSHUFB cannot cross
-// the ymm's two lanes, but the layout does not need either: output lanes 0-15
-// hold the number's first digits — at most eleven bytes from its first digit —
-// and lanes 16-23 its last eight, at most nine bytes from its end. So the low
-// lane is loaded with the sixteen bytes at the first digit and the high lane
-// with the sixteen ending at the number's end, and one VPSHUFB under a
-// per-(L1, L2) control gathers the lot. Both loads lie between the first digit
-// and the delimiter, inside the window's 80 bytes.
+// LONGGATHER2 gathers the digits of a 16- to 19-digit number (AX = L1, R9 = L1+L2, CX =
+// s, DX = e) into lanes 0-23 of Y12, the layout LONGFOLD takes. VPSHUFB cannot cross ymm
+// lanes, and need not: output lanes 0-15 lie in the sixteen bytes at the first digit and
+// lanes 16-23 in the sixteen ending at the number's end. Both loads stay inside the
+// window's 80 bytes.
 #define LONGGATHER2 \
 	LEAQ    (R9)(AX*4), AX \
 	SHLQ    $5, AX \ // the control: 32 bytes at 24928+32*(4*L1+L1+L2)
@@ -196,20 +178,13 @@ parsed:
 	VPSUBB  Y4, Y13, Y13 \
 	VPSHUFB 24928(R15)(AX*1), Y13, Y12
 
-// LONGTAIL2 converts the mantissa LONGFOLD left in CX and stores it at
-// out[R10], R10 incremented, falling through when done: R14 = L2, DI = the
-// sign, out[R10] in bounds. It is LONGCONV's conversion with the one piece
-// LONGCONV leaves out: where eiselLemire64 refines the product with the low
-// word of the power of ten (the high product's low nine bits all ones and
-// xLo + man wrapping — one canada coordinate in 259), this refines as it does,
-// and declines only where eiselLemire64 declines (still ambiguous after
-// refining, or an exact halfway value). A decline costs the reader a
-// hand-back, a scalar parse and a fresh call, so it is worth not paying for
-// numbers that are merely close. The refinement is out of line, ahead of the
-// Eisel-Lemire path, so that the common path falls through to done; it borrows
-// X14 and X15 to keep xLo and xHi across its second multiply. R9 carries the
-// exponent (R14 is L2, which the refinement indexes the low words with), and
-// AX, CX, DX and X13 are clobbered.
+// LONGTAIL2 converts the mantissa in CX and stores it at out[R10], incrementing R10 and
+// falling through to done: R14 = L2, DI = the sign, out[R10] in bounds. It is LONGCONV's
+// conversion plus eiselLemire64's low-word refinement, so it declines only where
+// eiselLemire64 does (still ambiguous after refining, or exactly halfway).
+//
+// The refinement is out of line so that the common path falls through, and keeps xLo and
+// xHi in X14 and X15. R9 carries the exponent. Clobbers AX, CX, DX, DI, R14, X13-X15.
 #define LONGTAIL2(el, norefine, round, refine, refine0, decline, done) \
 	MOVQ    CX, AX \
 	SHRQ    $53, AX \
@@ -284,33 +259,20 @@ round: \
 
 // func parseFloatRunAVX2(data []byte, i int, out []float64) (n, p, closed int)
 //
-// parseIntRunAVX2's walk for arrays of decimal numbers: parses as many
-// "ws* -? digits (. digits)? ws* ','" groups as it can from data[i:] — at most
-// 19 digits in all, no exponent — one float64 per group into out, and also the
-// array's last element when it is terminated by ']' (closed = 1, p at the
-// ']'). Stops, with p at the start of the unconsumed element's region (or
-// part-way into its whitespace) or right after the last consumed comma, when
-// fewer than 80 bytes remain from the window (the conversions load 16 bytes
-// at any lane of a 64-byte window), out is full, or an element is anything
-// else: an exponent, 20+ digits, a '+', null, a '.' without digits after it,
-// or a long number Eisel-Lemire cannot round. Every stop position is a state
-// the scalar loop resumes from, and every value the kernel does write is the
-// value strconv returns: Clinger's exact fast path for a mantissa below 2^53
-// (CONVERT for at most 15 digits, LONGTAIL2 above), Eisel-Lemire for the rest.
+// Parses as many "ws* -? digits (. digits)? ws* ','" groups of at most 19 digits as it
+// can from data[i:] into out, and the array's last element when a ']' ends it (closed =
+// 1, p at the ']'). It stops when fewer than 80 bytes remain from the window (the
+// conversions load 16 bytes at any of its 64 lanes), when out is full, at an element of
+// any other shape, or at a long number Eisel-Lemire declines. p is then the start of the
+// unconsumed element's region, possibly part-way into its whitespace, or just past the
+// last consumed comma: always a state the scalar loop resumes from. Every value written
+// is the one strconv returns.
 //
-// The window walk is parseIntRunAVX2's (64-byte windows at a fixed 48-byte
-// stride, commas walked with TZCNT/BLSR); see intrun_amd64.s. The array's last
-// element, which has no comma, is finished in place when its ']' is in the
-// window and otherwise handed back. The structure is parseFloatRunVBMI's,
-// label for label; what differs is the classification (two ymm halves), the
-// sign (a byte compare at the cursor), and the long numbers' gather
-// (LONGGATHER2, where VBMI uses VPERMI2B) and conversion (LONGTAIL2, which
-// refines where LONGCONV declines).
+// The window walk is parseIntRunAVX2's (intrun_amd64.s).
 //
-// Registers: SI the window, CX the cursor, R8 out, R10 values written,
-// R11/R12/R13 the window masks, R15 floatRunTab, BX the delimiter,
-// AX/DX/DI/R14 the element's measures, R9 L1+L2 and then the exponent. The
-// data base, its length and out's length are read from the frame when needed.
+// Registers: SI the window, CX the cursor, R8 out, R10 values written, R11/R12/R13 the
+// window masks, R15 floatRunTab, BX the delimiter, AX/DX/DI/R14 the element's measures,
+// R9 L1+L2 and then the exponent. Y4-Y10 and X11 hold the constants.
 // Y4-Y10 and X11 hold the constants.
 TEXT ·parseFloatRunAVX2(SB), NOSPLIT, $0-80
 	MOVBLZX ·useFloatRunVBMI(SB), AX
@@ -364,12 +326,9 @@ fold:
 	JNZ     elem
 
 noComma:
-	// No comma left in the window: step by 48 when the cursor is in the last
-	// 16 bytes. Otherwise this is the array's last element if the window
-	// holds a ']' after the cursor, and that ']' bounds it exactly as a comma
-	// bounds the others — every lane LPARSE measures is then below it, so no
-	// shift count reaches 64 and no load leaves the window. Without one the
-	// region runs past the window and the window restarts at it.
+	// No comma left in the window: step by 48 when the cursor is in the last 16 bytes.
+	// Otherwise a ']' after the cursor bounds the array's last element as a comma would,
+	// and without one the region runs past the window, which restarts at it.
 	CMPQ     CX, $48
 	JAE      step
 	CLOSES
@@ -408,11 +367,9 @@ closed:
 	RET
 
 wsBeforeComma:
-	// e < c: the bytes between must all be whitespace — or the first one that
-	// is not must be the array's ']', the comma being the enclosing
-	// container's (an array is followed by more of the document, often in the
-	// same window), and then this element is the last. L1 is measured again,
-	// AX having been needed for the test.
+	// e < c: the bytes between must be whitespace. If the first that is not is a ']', the
+	// comma is the enclosing container's and this element is the last. L1 is measured
+	// again because the test clobbers AX.
 	SHRXQ   DX, R13, AX
 	TZCNTQ  AX, AX
 	ADDQ    DX, AX
@@ -430,9 +387,8 @@ wsClose:
 	JMP     lastFold
 
 long:
-	// Sixteen to nineteen digits. LONGFOLD clobbers the cursor, so the
-	// element's first digit is parked in its output slot, which the
-	// conversion overwrites and a decline reads back.
+	// LONGFOLD clobbers the cursor, so the element's first digit is parked in its output
+	// slot for decline.
 	CMPQ    R9, $19
 	JA      stopElem                // 20 digits or more: the scalar loop's
 	MOVQ    CX, (R8)(R10*8)
@@ -441,8 +397,7 @@ long:
 	LONGTAIL2(el, norefine, round, refine, refine0, decline, converted)
 
 converted:
-	// After a long element the delimiter says whether the walk goes on (a
-	// comma) or the array has ended here (its ']').
+	// A ',' continues the walk; the ']' ends the array.
 	CMPB    (SI)(BX*1), $0x2c
 	JNE     closed
 	LEAQ    1(BX), CX               // b: just past the comma
@@ -451,10 +406,8 @@ converted:
 	JMP     noComma
 
 restart:
-	// Neither a comma nor a ']' after the cursor: the element region runs past
-	// the window (longer than the stride's 16 bytes of slack). Start the next
-	// window at its first byte that is not whitespace — or past the window if
-	// all of it is — and stop only if that would not move.
+	// The region runs past the window: start the next window at its first byte that is
+	// not whitespace, or past the window if there is none. Stop if that would not move.
 	SHRXQ   CX, R13, AX
 	TESTQ   AX, AX
 	JZ      skipBlank
@@ -477,15 +430,12 @@ step:
 	JMP     window
 
 decline:
-	// Eisel-Lemire declined the element: hand it back from its first byte,
-	// the digit parked in its output slot less the '-' (DI is still the sign
-	// flag: only a converted number shifts it).
+	// Hand the element back from its parked first digit, less the '-' (DI is still the
+	// sign flag: only a converted number shifts it).
 	MOVQ    (R8)(R10*8), CX
 
 stopElem:
-	// A stop after LPARSE: CX is past the element's '-', if it has one, and
-	// the scalar loop must see the sign — resuming at the digits would read
-	// a negative number as positive. DI is the sign flag LPARSE set.
+	// CX is past the element's '-', if any, and the scalar loop must see it.
 	SUBQ    DI, CX
 
 stop:
@@ -503,11 +453,9 @@ toVBMI:
 
 // ---- The same walk as a check, for SkipValueStrict ------------------------------
 
-// CHECK is PARSE for validNumberRun: the same measurement, with no limit on
-// the digit count and no span test — nothing is converted, and a number
-// bounded by its delimiter in a 64-byte window has fewer than 64 digits, so no
-// magnitude it can spell overflows a float64 — and the same rejections: no
-// integer digit, or a '.' with no digit after it.
+// CHECK is LPARSE for the validation walks, without L2. The digit count needs no limit: a
+// number delimited inside a 64-byte window has fewer than 64 digits, so it cannot
+// overflow a float64.
 #define CHECK(bad, nofrac, checked) \
 	SHRXQ   CX, R13, AX           \
 	TZCNTQ  AX, AX                \
@@ -534,20 +482,14 @@ checked:
 
 // func validNumberRun(data []byte, i int) (p, closed int)
 //
-// parseFloatRunAVX2's window walk as a check, for SkipValueStrict: it passes
-// over "ws* -? digits (. digits)? ws* ','" elements from data[i:], and over the
-// array's last element when a ']' ends it (closed = 1, p at the ']'),
-// converting nothing. Otherwise p is where the scalar walk resumes: the start
-// of the first element region it did not take (its '-' included), a place in
-// that region's leading whitespace, or just past the last comma it passed. It
-// takes only numbers the decoder's own reader accepts — plain decimals, which
-// cannot overflow at under 64 digits — and leaves everything else (an
-// exponent, a '+', a bare '.', a leading '.', a string, a container, a stray
-// byte) to the scalar walk, which decides exactly as before. The walk reads
-// whole 64-byte windows only, so it stops when fewer than 64 bytes remain.
+// parseFloatRunAVX2's window walk as a check, for SkipValueStrict: it passes over "ws* -?
+// digits (. digits)? ws* ','" elements from data[i:], and the array's last element when a
+// ']' ends it (closed = 1, p at the ']'). Otherwise p is where the scalar walk resumes:
+// the start of the first element region it did not take (its '-' included), a place in
+// that region's leading whitespace, or just past the last comma it passed. It stops when
+// fewer than 64 bytes remain.
 //
-// Registers as in parseFloatRunAVX2, without the output and the conversion
-// tables: SI the window, CX the cursor, R11/R12/R13 the window masks, BX the
+// Registers: SI the window, CX the cursor, R11/R12/R13 the window masks, BX the
 // delimiter, AX/DX/DI temporaries; Y4-Y7 the constants.
 TEXT ·validNumberRun(SB), NOSPLIT, $0-48
 	MOVBLZX ·useValid512(SB), AX
@@ -587,9 +529,7 @@ cnext:
 	JNZ     celem
 
 cnoComma:
-	// As in parseFloatRunAVX2: step by 48 when the cursor is in the last 16
-	// bytes, take the array's last element when a ']' after the cursor bounds
-	// it, and otherwise restart the window at the element region.
+	// As in parseFloatRunAVX2.
 	CMPQ     CX, $48
 	JAE      cstep
 	CLOSES
@@ -616,8 +556,7 @@ cclosed:
 	RET
 
 cwsBeforeComma:
-	// Whitespace to the comma, or whitespace to the array's ']' — the comma
-	// being the enclosing container's — and then this element was the last.
+	// As in parseFloatRunAVX2.
 	SHRXQ   DX, R13, AX
 	TZCNTQ  AX, AX
 	ADDQ    DX, AX
@@ -651,8 +590,8 @@ cstep:
 	JMP     cwindow
 
 cstopElem:
-	// A stop after CHECK: back over the element's '-', so that the scalar
-	// walk reads the element whole ("--5" must not become "-5").
+	// Back over the element's '-', so that the scalar walk reads it whole: "--5" must not
+	// become "-5".
 	SUBQ    DI, CX
 
 cstop:
@@ -668,14 +607,8 @@ to512:
 
 // func validNumberRun512(data []byte, i int) (p, closed int)
 //
-// validNumberRun with the window classified by AVX-512 compares into mask
-// registers: one 64-byte load and three compares and three KMOVQs make the
-// three masks CLASSIFY builds from two ymm halves in 26 instructions, and the
-// ']' mask is one more compare. It matters because the walk is often called
-// for one short array — a coordinate point — so the window's classification
-// is most of a call. Reached only by validNumberRun's tail jump (the flag is
-// read in the assembly so that the Go side stays a single call); the walk is
-// validNumberRun's, label for label.
+// validNumberRun with the window classified by AVX-512 compares into mask registers.
+// Reached only by validNumberRun's tail jump.
 TEXT ·validNumberRun512(SB), NOSPLIT, $0-48
 	MOVQ    data_base+0(FP), SI
 	MOVQ    i+24(FP), CX
@@ -789,23 +722,16 @@ dstop:
 
 // func validPointsRun512(data []byte, i int) (p, closed int)
 //
-// The points walk (parseFloatPointsVBMI) as a check, for SkipValueStrict: i is
-// at a point's '[' in an array of flat numeric arrays — a coordinate ring —
-// and it passes over as many points as it can, each "[" number ("," number)*
-// "]" with any whitespace, the numbers as validNumberRun's CHECK takes them,
-// returning closed = 1 with p at the ring's ']' when it reaches it. Otherwise p
-// is the start of the first point it did not take (the region after the
-// previous point's ','), which the scalar walk then checks whole — an empty
-// point, an exponent, a nested array, a string: anything but plain decimals.
-// Unlike the conversion walk it takes points of any length that fit a window,
-// since any count of numbers is valid. One window per point, at the point, and
-// the separator after it looked for across windows of whitespace, as in the
-// conversion walk; windows are read whole, so it stops when fewer than 64
-// bytes remain. The caller runs it only below MaxDepth, the points being one
-// level deeper than the ring.
+// The points walk (parseFloatPointsVBMI) as a check, for SkipValueStrict. i is at a
+// point's '[' in a coordinate ring, and it passes over as many points as it can: "["
+// number ("," number)* "]" with any whitespace, the numbers as CHECK takes them. closed =
+// 1 with p at the ring's ']' when it reaches it; otherwise p is the start of the first
+// point it did not take, which the scalar walk checks whole. A point may have any count
+// of numbers that fits a window. It stops when fewer than 64 bytes remain. The caller
+// runs it only below MaxDepth, the points being one level deeper than the ring.
 //
-// Registers as in validNumberRun512, plus R8 the point's ']'; the frame holds
-// the point's start and the window limit.
+// Registers as in validNumberRun512, plus R8 the point's ']'; the frame holds the point's
+// start and the window limit.
 TEXT ·validPointsRun512(SB), NOSPLIT, $16-48
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), AX
@@ -837,9 +763,8 @@ qpoint:
 	CMPB      (SI)(CX*1), $0x5b
 	JNE       qstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
-	// Everything before b is whitespace and the '[', so the window's first
-	// ']' is the point's (or a nested array's, which CHECK then refuses), and
-	// its commas are the ones below that.
+	// Only whitespace and the '[' precede b, so the window's first ']' is the point's (or
+	// a nested array's, which CHECK refuses) and its commas are the ones below that.
 	KMOVQ     K4, R8
 	TZCNTQ    R8, R8
 	JCS       qlong                 // the point's ']' is past the window
@@ -859,12 +784,12 @@ qcheck:
 	CMPQ    AX, BX
 	JNE     qstop
 qnext:
-	LEAQ    1(BX), CX               // past the delimiter
-	BLSRQ   R12, R12                // the comma is consumed; CF: there was none
+	LEAQ    1(BX), CX               // the comma is consumed; CF: none was left,
+	BLSRQ   R12, R12                // so that was the point's ']'
 	JCC     qelem                   // left, so that was the point's ']'
 
-	// The first byte after the point that is not whitespace must be the ','
-	// before the next point or the ring's ']'.
+	// The next byte that is not whitespace must be the ',' before the next point or the
+	// ring's ']'.
 	CMPQ    CX, $64
 	JEQ     qsep
 	SHRXQ   CX, R13, AX
@@ -888,8 +813,8 @@ qcomma:
 	JMP     qpoint
 
 qsep:
-	// The rest of the window is whitespace: look for the separator in the
-	// windows after it while they hold nothing else.
+	// The rest of the window is whitespace: look for the separator in the windows after
+	// it while they hold nothing else.
 	ADDQ    $64, SI
 	CMPQ    SI, qlimit-16(SP)
 	JHI     qstop
@@ -901,21 +826,19 @@ qsep:
 	JMP       qsepAt
 
 qlong:
-	// As in the conversion walk: a point that did not fit behind whitespace
-	// gets one more window, at its '['.
+	// The point did not fit. If whitespace preceded its '[', retry with a window at the
+	// '['.
 	CMPQ    CX, $1
 	JEQ     qstop
 	DECQ    CX
 
 qrewindow:
-	// Sixteen or more bytes of whitespace before the point, or a point that
-	// did not fit behind less: start the next window at the first byte that
-	// is not whitespace.
+	// Start the next window at the point's first byte that is not whitespace.
 	ADDQ    CX, SI
 	JMP     qpoint
 
 qstop:
-	// Hand back the point being checked, whole, from its region's start.
+	// Hand the point back whole.
 	VZEROUPPER
 	MOVQ    qstart-8(SP), SI
 	SUBQ    data_base+0(FP), SI
@@ -925,11 +848,9 @@ qstop:
 
 // func validPointsRunAVX2(data []byte, i int) (p, closed int)
 //
-// validPointsRun512 for CPUs with AVX2 and no AVX-512: the points walk as a
-// check, label for label, with the window classified over two ymm halves
-// (CLASSIFY, and the point's ']' found with CLOSES). Registers as in
-// validNumberRun, plus R8 the point's ']'; the frame holds the point's start
-// and the window limit.
+// validPointsRun512 with the window classified by CLASSIFY and CLOSES. Registers as in
+// validNumberRun, plus R8 the point's ']'; the frame holds the point's start and the
+// window limit.
 TEXT ·validPointsRunAVX2(SB), NOSPLIT, $16-48
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), AX
@@ -954,9 +875,7 @@ qpoint:
 	CMPB      (SI)(CX*1), $0x5b
 	JNE       qstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
-	// Everything before b is whitespace and the '[', so the window's first
-	// ']' is the point's (or a nested array's, which CHECK then refuses), and
-	// its commas are the ones below that.
+	// As in validPointsRun512.
 	CLOSES
 	TZCNTQ    BX, R8
 	JCS       qlong                 // the point's ']' is past the window
@@ -977,11 +896,11 @@ qcheck:
 	JNE     qstop
 qnext:
 	LEAQ    1(BX), CX               // past the delimiter
-	BLSRQ   R12, R12                // the comma is consumed; CF: there was none
-	JCC     qelem                   // left, so that was the point's ']'
+	BLSRQ   R12, R12                // the comma is consumed; CF: none was left,
+	JCC     qelem                   // so that was the point's ']'
 
-	// The first byte after the point that is not whitespace must be the ','
-	// before the next point or the ring's ']'.
+	// The next byte that is not whitespace must be the ',' before the next point or the
+	// ring's ']'.
 	CMPQ    CX, $64
 	JEQ     qsep
 	SHRXQ   CX, R13, AX
@@ -1005,8 +924,8 @@ qcomma:
 	JMP     qpoint
 
 qsep:
-	// The rest of the window is whitespace: look for the separator in the
-	// windows after it while they hold nothing else.
+	// The rest of the window is whitespace: look for the separator in the windows after
+	// it while they hold nothing else.
 	ADDQ    $64, SI
 	CMPQ    SI, qlimit-16(SP)
 	JHI     qstop
@@ -1026,21 +945,19 @@ qsep:
 	JMP       qsepAt
 
 qlong:
-	// As in the conversion walk: a point that did not fit behind whitespace
-	// gets one more window, at its '['.
+	// The point did not fit. If whitespace preceded its '[', retry with a window at the
+	// '['.
 	CMPQ    CX, $1
 	JEQ     qstop
 	DECQ    CX
 
 qrewindow:
-	// Sixteen or more bytes of whitespace before the point, or a point that
-	// did not fit behind less: start the next window at the first byte that
-	// is not whitespace.
+	// Start the next window at the point's first byte that is not whitespace.
 	ADDQ    CX, SI
 	JMP     qpoint
 
 qstop:
-	// Hand back the point being checked, whole, from its region's start.
+	// Hand the point back whole.
 	VZEROUPPER
 	MOVQ    qstart-8(SP), SI
 	SUBQ    data_base+0(FP), SI
@@ -1063,15 +980,8 @@ GLOBL fvClose<>(SB), RODATA|NOPTR, $1
 DATA fvMinus<>+0(SB)/1, $0x2d
 GLOBL fvMinus<>(SB), RODATA|NOPTR, $1
 
-// VPARSE is PARSE for this body: the sign is read from the window's '-' mask
-// in R9 (a bit test is two cycles on the cursor's chain where PARSE's byte
-// load and compare are seven, and every number waits on that chain for its
-// gather), and neither the digit count nor the span is bounded here. The
-// number lies between the region start and its delimiter — a non-digit below
-// lane 64 — so its end is at most the delimiter's lane whatever it measures,
-// and the one limit left, 19 digits in all for the gather's template, is
-// tested where a number takes that path (vlong, plong); a number of fifteen
-// digits or fewer is within every limit.
+// VPARSE is LPARSE with the sign read from the window's '-' mask in R9: every number
+// waits on the cursor's chain, where a bit test is shorter than a byte load and compare.
 #define VPARSE(bad, nofrac, parsed) \
 	SHRXQ   CX, R13, AX           \
 	TZCNTQ  AX, AX                \
@@ -1097,27 +1007,17 @@ GLOBL fvMinus<>(SB), RODATA|NOPTR, $1
 nofrac:                           \
 parsed:
 
-// LONGCONV converts a number VPARSE measured at 16 to 19 digits and stores it
-// at out[R10], R10 incremented, falling through when done: AX = L1, R14 = L2,
-// CX = s, DI = the sign, and out[R10] in bounds. It clobbers the cursor and
-// the sign, so a caller that hands a declined element back from its first
-// byte keeps that elsewhere first (the flat walk parks it in the output slot;
-// the points walk hands back the whole point from its start). One VPERMI2B
-// gathers the digits from the 32 bytes at the first digit and a register of
-// '0' under the (L1, L2) template, the folds give three eight-digit groups,
-// the mantissa is joined in a general register (below 10^19), and then
-// Clinger when it is below 2^53, or Eisel-Lemire (eiselLemire64 transcribed;
-// see parseFloatRunVBMI).
+// LONGCONV converts a number VPARSE measured at 16 to 19 digits and stores it at
+// out[R10], incrementing R10 and falling through to done: AX = L1, R14 = L2, CX = s, DI =
+// the sign, out[R10] in bounds. It clobbers CX and DI, so a caller that hands a declined
+// element back parks its start first. Below 2^53 the conversion is Clinger's, above it
+// eiselLemire64's, declining wherever that would refine with the low word or is exactly
+// halfway.
 //
-// The transcription leaves out eiselLemire64's two range tests, which cannot
-// fire on this body's numbers: a mantissa of 2^53 or more over at most 10^18
-// is at least 2^-7, and below 10^19 is below 2^64, so the biased exponent is
-// between about 1016 and 1087 — far from subnormal (0) and infinity (2047).
-// The one carry left to handle, rounding up to 2^53, needs no test either:
-// the result is assembled as the mantissa plus (retExp2 - 1) << 52, the
-// mantissa's own bit 52 supplying the exponent's last 1, so a mantissa of
-// exactly 2^53 carries into the exponent field and gives 2^52 at retExp2 + 1,
-// the value eiselLemire64's shift and increment produce.
+// eiselLemire64's two range tests are left out: a mantissa of 2^53 or more over at most
+// 10^18 is at least 2^-7 and below 2^64, far from subnormal and infinity. Rounding up to
+// 2^53 needs no test either: the result is the mantissa plus (retExp2 - 1) << 52, so the
+// carry lands in the exponent field and gives 2^52 at retExp2 + 1.
 #define LONGCONV(el, norefine, round, decline, done) \
 	SHLQ    $5, AX \
 	ADDQ    R14, AX \
@@ -1146,10 +1046,10 @@ el: \
 	MOVQ    25088(R15)(R14*8), AX \ // the high word of 10^-L2
 	MOVQ    DX, R14 \
 	MULQ    CX \ // DX:AX = xHi:xLo
-	CMPB    DX, $0xFF \ // the low nine bits of xHi all ones: one product in 512,
-	JNE     norefine \ // so this is tested first — whether xLo + man wraps is a
-	BTL     $8, DX \ // coin toss, and as the first branch it mispredicted on
-	JCC     norefine \ // every other long number
+	CMPB    DX, $0xFF \ // the low nine bits of xHi all ones? Rare, so tested first:
+	JNE     norefine \ // whether xLo + man wraps is unpredictable
+	BTL     $8, DX \
+	JCC     norefine \
 	ADDQ    AX, CX \ // CF: xLo + man wraps (man is not needed again)
 	JCS     decline \ // eiselLemire64 would refine with the low word
 norefine: \
@@ -1178,40 +1078,16 @@ round: \
 
 // func parseFloatRunVBMI(data []byte, i int, out []float64) (n, p, closed int)
 //
-// parseFloatRunAVX2's contract and window walk, for CPUs with AVX-512 VBMI,
-// taking numbers of up to 19 digits: the 16- and 17-digit coordinates of
-// canada, large-json and mesh_pretty, which the AVX2 body hands back. It is
-// reached only by parseFloatRunAVX2's tail jump.
+// parseFloatRunAVX2's contract and window walk for CPUs with AVX-512 VBMI, except that it
+// declines every long number that needs Eisel-Lemire's low-word refinement. Reached only
+// by parseFloatRunAVX2's tail jump.
 //
-// The digits are gathered by one VPERMI2B from the 32 bytes at the number's
-// first digit and a register of '0' bytes (an index with bit 5 set):
-// right-aligned into 24 lanes with the '.' dropped, under a per-(L1, L2)
-// template that depends on nothing else, so the gather waits only on the load.
-// (Gathering from the window register instead needs the element's lane added
-// to the template — a broadcast from a general register on the chain — and a
-// 64-lane permute.) The
-// three eight-digit groups fold as in the AVX2 body and combine in a general
-// register — at most 19 digits is below 2^64 — and then:
+// The digits are gathered from the 32 bytes at the first digit rather than from the
+// window register, which would put the element's lane on the chain. The window therefore
+// needs 96 bytes.
 //
-//   - a mantissa below 2^53 is Clinger's fast path, exactly as in the AVX2
-//     body: one convert and one correctly rounded divide by an exact ±10^L2;
-//   - anything larger is Eisel-Lemire, eiselLemire64 transcribed: normalize,
-//     one 64x64 multiply by the high word of the 128-bit power, round to 53
-//     bits. Where eiselLemire64 would refine with the low word (the product's
-//     low nine bits all ones and xLo + man wrapping: one canada coordinate in
-//     about 750, but far more often for a value exact in binary, whose
-//     truncated product lands just under it — see TestFloatRunEiselLemire) or
-//     decline (an exact halfway value, an exponent out of range),
-//     this declines instead, and the element goes to the scalar loop — which
-//     runs eiselLemire64 and strconv — so every value this writes is the one
-//     they return.
-//
-// A number of fifteen digits or fewer takes the AVX2 body's conversion
-// instead. The gather loads 32 bytes at the first digit, so the window needs
-// 96 bytes. Registers as in the AVX2 body; R15 is floatRunTab (the
-// AVX2 controls, the divisors at +4096, the templates at +4608, the
-// Eisel-Lemire entries at +25088); Z4-Z7 hold the splats, Y8-Y10 the fold
-// weights and X11 the join weights.
+// Registers as in the AVX2 body, except that R9 is the '-' mask; Z4-Z7 and Z15 hold the
+// splats, Y8-Y10 the fold weights and X11 the join weights.
 TEXT ·parseFloatRunVBMI(SB), NOSPLIT, $0-80
 	MOVQ    data_base+0(FP), SI
 	MOVQ    i+24(FP), CX
@@ -1264,11 +1140,7 @@ vfold:
 	LEAQ    (AX)(R14*1), DX         // L1 + L2
 	CMPQ    DX, $15
 	JA      vlong
-	// Fifteen digits or fewer: exactly the AVX2 body's conversion and step,
-	// which on these is cheaper than the gather below — a 16-byte load and one
-	// PSHUFB against a broadcast, a variable permute and two trips through a
-	// general register — so an array of short numbers costs this body only
-	// the length test above.
+	// Cheaper than the long gather for these.
 	CONVERT
 	LEAQ    1(BX), CX
 	BLSRQ   R12, R12
@@ -1294,8 +1166,7 @@ vlong:
 	LONGCONV(vel, velNoRefine, velRound, vdecline, vconverted)
 
 vconverted:
-	// After a long element the delimiter says whether the walk goes on (a
-	// comma) or the array has ended here (its ']').
+	// A ',' continues the walk; the ']' ends the array.
 	CMPB    (SI)(BX*1), $0x2c
 	JNE     vclosed
 	LEAQ    1(BX), CX               // b: just past the comma
@@ -1326,8 +1197,8 @@ vnoComma:
 	JMP      vlastFold
 
 vwsBeforeComma:
-	// e < c: whitespace to the comma, or whitespace to the array's ']' (the
-	// comma being the enclosing container's).
+	// e < c: whitespace to the comma, or to the array's ']', the comma then being the
+	// enclosing container's.
 	SHRXQ   DX, R13, AX
 	TZCNTQ  AX, AX
 	ADDQ    DX, AX
@@ -1376,13 +1247,12 @@ vstep:
 	JMP     vwindow
 
 vdecline:
-	// Eisel-Lemire declined the element: hand it back from its first byte,
-	// parked in its output slot.
+	// Hand the element back from its first byte, parked in its output slot.
 	MOVQ    (R8)(R10*8), CX
 	JMP     vstop
 
 vstopElem:
-	// A stop at an element VPARSE measured: CX is past its '-', if any.
+	// CX is past the element's '-', if any.
 	SUBQ    DI, CX
 
 vstop:
@@ -1396,36 +1266,26 @@ vstop:
 
 // func parseFloatPointsVBMI(data []byte, i int, out []float64, n int) (np, p, closed int)
 //
-// The VBMI body's number conversion over an array of fixed-size numeric
-// arrays — a ring of coordinate points, "[[x,y],[x,y],…]" — for
-// DecodeFloat64Points. i is at a point's '[' (or whitespace before it); out is
-// the flat backing of the points' spare slots, n floats a point. It converts as
-// many points as it can, each exactly n numbers of this body's shape, writing
-// the i-th point's numbers at out[n*i:], and returns how many (np), and either
-// closed = 1 with p at the ring's ']', or p at the start of the first point it
-// did not take — which the reader then decodes element by element. A point is
-// counted only once the ',' after it has been seen (or the ring's ']'), so p is
-// always a place the reader resumes by reading an element; the separator is
-// looked for past the point's window only while the bytes between are
-// whitespace, and a point whose separator is still not found is handed back
-// whole.
+// Converts a ring of coordinate points, "[[x,y],[x,y],…]", for DecodeFloat64Points. i is
+// at a point's '[' or whitespace before it; out is the flat backing of the points' spare
+// slots, n floats a point. It converts as many points of exactly n numbers as it can, the
+// k-th into out[n*k:], and returns how many (np). closed = 1 with p at the ring's ']', or
+// p is the start of the first point it did not take, which the reader decodes element by
+// element.
 //
-// One window per point, at the point: a coordinate is at most 20 bytes, so a
-// point of up to three of them and its brackets fits in 64 bytes, and the
-// window's address — the byte after the previous point's separator — is known
-// as soon as that separator is found, well before the previous point's
-// conversions finish. Each number is delimited exactly as in the flat walk: the
-// inner ones by their commas, the last by the point's ']' (found with a ']'
-// mask kept in K4), and its region must be whitespace, the number, whitespace.
-// A point of fewer or more numbers fails that on its own (a ']' or a ',' where
-// whitespace must be) and is handed back.
+// A point is counted only once the ',' after it or the ring's ']' has been seen, so p is
+// always where the reader resumes by reading an element. The separator is looked for past
+// the window only across whitespace.
 //
-// Registers as in parseFloatRunVBMI; the frame holds the numbers left in the
-// point and the point's start.
+// Each point gets one window, at the point; its numbers are delimited by their commas and
+// the last by the point's ']'.
+//
+// Registers as in parseFloatRunVBMI. The frame holds the point's start and ']', the
+// values written before it, the commas in a point, and the window and slot limits.
 TEXT ·parseFloatPointsVBMI(SB), NOSPLIT, $48-88
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), AX
-	LEAQ    -96(SI)(AX*1), AX       // the last window start with 96 bytes: the gather
+	LEAQ    -96(SI)(AX*1), AX       // the last window start with 96 bytes: LONGCONV
 	MOVQ    AX, plimit-24(SP)       // reads 32 bytes at any lane
 	ADDQ    i+24(FP), SI
 	MOVQ    out_base+32(FP), R8
@@ -1472,8 +1332,8 @@ ppoint:
 	CMPB      (SI)(CX*1), $0x5b
 	JNE       pstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
-	// Everything before b is whitespace and the '[', so the window's first
-	// ']' is the point's, and its commas are the ones below that.
+	// Only whitespace and the '[' precede b, so the window's first ']' is the point's and
+	// its commas are the ones below that.
 	KMOVQ     K4, BX
 	TZCNTQ    BX, BX
 	JCS       plong2                // the point's ']' is past the window
@@ -1511,12 +1371,12 @@ plong:
 
 pconverted:
 	LEAQ    1(BX), CX               // past the delimiter
-	BLSRQ   R12, R12                // the comma is consumed; CF: there was none
-	JCC     pelem                   // left, so that was the point's ']'
+	BLSRQ   R12, R12                // the comma is consumed; CF: none was left,
+	JCC     pelem                   // so that was the point's ']'
 
 pdone:
-	// The point's ']' is at BX. The first byte after it that is not
-	// whitespace must be the ',' before the next point or the ring's ']'.
+	// The next byte after the point's ']' that is not whitespace must be the ',' before
+	// the next point or the ring's ']'.
 	CMPQ    CX, $64
 	JEQ     psep
 	SHRXQ   CX, R13, AX
@@ -1528,7 +1388,6 @@ psepAt:
 	JEQ     pnext
 	CMPB    (SI)(AX*1), $0x5d
 	JNE     pback
-	// The ring's ']': done, and closed.
 	ADDQ    AX, SI
 	SUBQ    data_base+0(FP), SI
 	MOVQ    R10, AX
@@ -1545,10 +1404,8 @@ pnext:
 	JMP     ppoint
 
 psep:
-	// The rest of the window is whitespace — in a pretty-printed ring, the
-	// last point's ']' is on the next line — so the separator is looked for
-	// in the next window, and the one after that while they hold nothing
-	// else. The point stays uncounted until it is found (pback forgets it).
+	// The rest of the window is whitespace: look for the separator in the windows after
+	// it while they hold nothing else. The point stays uncounted until it is found.
 	ADDQ    $64, SI
 	MOVQ    plimit-24(SP), AX
 	ADDQ    $32, AX                 // a window read whole: 64 bytes, not 96
@@ -1562,24 +1419,19 @@ psep:
 	JMP       psepAt
 
 plong2:
-	// The point's ']' is past the window: when whitespace before its '['
-	// took some of the window, start one at the '[' and try once more (at
-	// lane 0 there is nothing left to gain, and the point is handed back).
+	// The point did not fit. If whitespace preceded its '[', retry with a window at the
+	// '['.
 	CMPQ    CX, $1
 	JEQ     pback
 	DECQ    CX
 
 prewindow:
-	// Sixteen or more bytes of whitespace before the point (64: all of the
-	// window), or a point that did not fit behind less: start the next window
-	// at the first byte that is not whitespace.
+	// Start the next window at the point's first byte that is not whitespace.
 	ADDQ    CX, SI
 	JMP     ppoint
 
 pback:
-	// The point cannot be taken here: forget its numbers already written —
-	// all n of them when it is its separator that failed — and hand it back
-	// from its start.
+	// Forget the point's numbers already written and hand it back from its start.
 	MOVQ    pr10-32(SP), R10
 
 pstop:
@@ -1596,18 +1448,13 @@ pstop:
 
 // func parseFloatPointsAVX2(data []byte, i int, out []float64, n int) (np, p, closed int)
 //
-// parseFloatPointsVBMI for CPUs with AVX2 and no AVX-512 VBMI — the whole of
-// Intel's client line since Alder Lake, and AMD before Zen 4 — whose rings
-// otherwise went point by point through DecodeFloat64Array and ReadFloat64OrNull, the
-// kernel having no conversion for a 16- or 17-digit coordinate. The contract,
-// the walk and the labels are the VBMI walk's; what differs is the window's
-// classification (CLASSIFY over two ymm halves, and the point's ']' found with
-// CLOSES), the sign (a byte compare), and the long conversion (LONGGATHER2 and
-// LONGTAIL2, which refines where the VBMI body declines). The conversions read
-// sixteen bytes at any lane, so a point's window needs 80 bytes.
+// parseFloatPointsVBMI for CPUs without AVX-512 VBMI, label for label. What differs is
+// the classification (CLASSIFY and CLOSES), the sign (a byte compare) and the long
+// conversion (LONGGATHER2, LONGFOLD and LONGTAIL2). The conversions read 16 bytes at any
+// lane, so a window needs 80 bytes.
 //
-// Registers as in parseFloatRunAVX2; the frame holds the numbers left in the
-// point, the point's start and ']', and the limits.
+// Registers as in parseFloatRunAVX2. The frame holds the point's start, the values
+// written before it, and the window and slot limits.
 TEXT ·parseFloatPointsAVX2(SB), NOSPLIT, $32-88
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), AX
@@ -1645,12 +1492,9 @@ ppoint:
 	CMPB      (SI)(CX*1), $0x5b
 	JNE       pstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
-	// Everything before b is whitespace and the '[', so the window's first
-	// ']' is the point's, and its commas are the ones below that. The ']'
-	// joins them in R12 as the last number's delimiter, so every number's
-	// delimiter is its lowest bit (the VBMI walk keeps the ']' in the frame,
-	// and reloading it was a store-forward on the chain from one point to
-	// the next).
+	// As in parseFloatPointsVBMI, except that the ']' joins the commas in R12, so that
+	// every number's delimiter is its lowest bit. Reloading the ']' from the frame would
+	// put a store-forward on the chain from point to point.
 	CLOSES
 	TZCNTQ    BX, BX
 	JCS       plong2                // the point's ']' is past the window
@@ -1690,8 +1534,8 @@ pconverted:
 	BLSRQ   R12, R12                // the delimiter is consumed; ZF: that was
 	JNZ     pelem                   // the point's ']'
 
-	// The point's ']' is at BX. The first byte after it that is not
-	// whitespace must be the ',' before the next point or the ring's ']'.
+	// The next byte after the point's ']' that is not whitespace must be the ',' before
+	// the next point or the ring's ']'.
 	CMPQ    CX, $64
 	JEQ     psep
 	SHRXQ   CX, R13, AX
@@ -1703,7 +1547,6 @@ psepAt:
 	JEQ     pnext
 	CMPB    (SI)(AX*1), $0x5d
 	JNE     pback
-	// The ring's ']': done, and closed.
 	ADDQ    AX, SI
 	SUBQ    data_base+0(FP), SI
 	MOVQ    R10, AX
@@ -1720,10 +1563,8 @@ pnext:
 	JMP     ppoint
 
 psep:
-	// The rest of the window is whitespace — in a pretty-printed ring, the
-	// last point's ']' is on the next line — so the separator is looked for
-	// in the next window, and the one after that while they hold nothing
-	// else. The point stays uncounted until it is found (pback forgets it).
+	// The rest of the window is whitespace: look for the separator in the windows after
+	// it while they hold nothing else. The point stays uncounted until it is found.
 	ADDQ    $64, SI
 	MOVQ    plimit-24(SP), AX
 	ADDQ    $16, AX                 // a window read whole: 64 bytes, not 80
@@ -1745,24 +1586,19 @@ psep:
 	JMP       psepAt
 
 plong2:
-	// The point's ']' is past the window: when whitespace before its '['
-	// took some of the window, start one at the '[' and try once more (at
-	// lane 0 there is nothing left to gain, and the point is handed back).
+	// The point did not fit. If whitespace preceded its '[', retry with a window at the
+	// '['.
 	CMPQ    CX, $1
 	JEQ     pback
 	DECQ    CX
 
 prewindow:
-	// Sixteen or more bytes of whitespace before the point (64: all of the
-	// window), or a point that did not fit behind less: start the next window
-	// at the first byte that is not whitespace.
+	// Start the next window at the point's first byte that is not whitespace.
 	ADDQ    CX, SI
 	JMP     ppoint
 
 pback:
-	// The point cannot be taken here: forget its numbers already written —
-	// all n of them when it is its separator that failed — and hand it back
-	// from its start.
+	// Forget the point's numbers already written and hand it back from its start.
 	MOVQ    pr10-32(SP), R10
 
 pstop:

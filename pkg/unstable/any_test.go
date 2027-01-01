@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// --- DecodeValue (and decodeAnyObject/decodeAnyArray) ----------------------
-
 func TestDecodeValue(t *testing.T) {
 	t.Run("string", func(t *testing.T) {
 		v, end, err := DecodeValue([]byte(`"hi"`), 0)
@@ -117,7 +115,6 @@ func TestDecodeValue(t *testing.T) {
 		}
 	})
 
-	// Error paths for the object/array decoders.
 	objErrs := []struct {
 		name    string
 		in      string
@@ -134,8 +131,7 @@ func TestDecodeValue(t *testing.T) {
 		{"arr truncated after value", `[1`, ErrTruncated},
 		{"arr missing comma", `[1 2]`, ErrInvalidJSON},
 		{"arr bad value", `[}]`, ErrBadNumber},
-		// Trailing commas are rejected (the first-iteration flag: a closer at
-		// the loop top is only reachable after a comma), as in encoding/json.
+		// Trailing commas are rejected, as in encoding/json.
 		{"obj trailing comma", `{"a":1,}`, ErrInvalidJSON},
 		{"arr trailing comma", `[1,]`, ErrInvalidJSON},
 		{"obj truncated after comma", `{"a":1,`, ErrTruncated},
@@ -164,13 +160,8 @@ func TestDecodeValueCompact(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("compact decode != non-compact\n got %#v\nwant %#v", got, want)
 	}
-	// Like DecodeValue, the compact variant assumes data[i] is the value start
-	// (the caller has skipped any leading whitespace), so both decode a bare
-	// scalar identically.
+	// Both variants assume data[i] is the value's first byte.
 	if v, _, err := DecodeValueCompact([]byte(`42`), 0); err != nil || v != 42.0 {
 		t.Fatalf("scalar: got %v, %v", v, err)
 	}
 }
-
-// TestDaysFromCivilCached pins the table-based fast path to the general
-// algorithm across (and beyond) the cached year range, including leap years.

@@ -6,18 +6,8 @@ import (
 	"testing"
 )
 
-// TestSkipValueStrictEndMatchesSkipValue is the property the ",lax" caller
-// depends on and pkg/json.Valid does not: the *end offset*. Valid only reads the
-// error (it re-checks that nothing but whitespace follows), so a walk that
-// returned the wrong end would still pass every Valid test — including the
-// 14-million-execution differential fuzz — while making a generated decoder
-// resume in the middle of the value it just skipped.
-//
-// SkipValue is the oracle because it is the walk the lax skip used before, and
-// the two must agree on every well-formed value; they are allowed to differ only
-// in *which* malformed input they reject (SkipValue balances brackets and
-// accepts a great deal that this rejects, which is the whole point of the
-// change).
+// TestSkipValueStrictEndMatchesSkipValue pins the end offset, which ",lax" fields depend on
+// and json.Valid's tests cannot check. SkipValue must agree on every well-formed value.
 func TestSkipValueStrictEndMatchesSkipValue(t *testing.T) {
 	values := []string{
 		`null`, `true`, `false`, `0`, `-1.5e-3`, `123456789012345678901234567890`,
@@ -28,8 +18,7 @@ func TestSkipValueStrictEndMatchesSkipValue(t *testing.T) {
 		`{"esc":"\\\"{[,"}`, `[{"x":[{"y":[]}]}]`,
 	}
 	for _, v := range values {
-		// A trailing tail proves the walk stops at the value's end rather than
-		// running to the end of the buffer.
+		// The walk must stop at the value's end, not the buffer's.
 		for _, tail := range []string{"", ",7]", " , \"next\" : 1 }", "xyz"} {
 			in := []byte(v + tail)
 			wantEnd, wantErr := SkipValue(in, 0)
@@ -53,11 +42,8 @@ func TestSkipValueStrictEndMatchesSkipValue(t *testing.T) {
 	}
 }
 
-// TestSkipValueStrictRejects covers the inputs the lenient balancer accepts and
-// this must not, each with the sentinel a caller would see. The error identities
-// are checked, not just non-nil, because they are what a ",lax" field surfaces
-// to the caller of UnmarshalJSON, and they are chosen to match what the
-// generated container loops report for the same input.
+// TestSkipValueStrictRejects covers inputs SkipValue accepts and this must not. The sentinels
+// matter: a ",lax" field surfaces them, and they match the generated container loops'.
 func TestSkipValueStrictRejects(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -88,9 +74,8 @@ func TestSkipValueStrictRejects(t *testing.T) {
 			t.Errorf("SkipValueStrict(%q) = %v, want %v", c.in, err, c.want)
 		}
 	}
-	// The leniencies are deliberate and shared with the decoder's own readers;
-	// see pkg/json.Valid's documentation. Pinned here so a "tightening" of this
-	// walk cannot silently make a lax field stricter than the plain one.
+	// Deliberate leniencies shared with the decoder's readers (see json.Valid): tightening them
+	// here would make a lax field stricter than a plain one.
 	for _, in := range []string{`01`, `+1`, `.5`, `5.`, "\"\t\"", "{\"a\":\x001}"} {
 		if _, err := SkipValueStrict([]byte(in), 0); err != nil {
 			t.Errorf("SkipValueStrict(%q) = %v, want nil (this library accepts it)", in, err)
@@ -98,9 +83,7 @@ func TestSkipValueStrictRejects(t *testing.T) {
 	}
 }
 
-// TestSkipValueStrictDepthBound: the walk is iterative, so deep nesting costs
-// bits in a fixed local rather than goroutine stack — but it still refuses past
-// MaxDepth, as encoding/json does, instead of accepting arbitrarily deep input.
+// TestSkipValueStrictDepthBound pins the MaxDepth limit; the walk itself is iterative.
 func TestSkipValueStrictDepthBound(t *testing.T) {
 	atLimit := []byte(strings.Repeat("[", MaxDepth) + strings.Repeat("]", MaxDepth))
 	if end, err := SkipValueStrict(atLimit, 0); err != nil || end != len(atLimit) {
@@ -112,9 +95,8 @@ func TestSkipValueStrictDepthBound(t *testing.T) {
 	}
 }
 
-// TestSkipValueStrictTruncationSafe: every prefix of a valid document must
-// return an error or a bounded end, never panic — the walk indexes data[i] in
-// several places and a caller may hand it a cut-off buffer.
+// TestSkipValueStrictTruncationSafe checks that every prefix of a valid document returns an
+// error or a bounded end.
 func TestSkipValueStrictTruncationSafe(t *testing.T) {
 	doc := []byte(`{"a":[1,{"b":"éx","c":[true,null]}],"d":-1.5e3,"e":"\\"}`)
 	for n := 0; n <= len(doc); n++ {

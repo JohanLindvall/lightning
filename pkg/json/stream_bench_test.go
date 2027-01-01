@@ -8,10 +8,7 @@ import (
 	"testing"
 )
 
-// matrixDoc is the shape the streaming reader exists for: a Prometheus-style
-// matrix, an array of series each holding its labels and a long array of
-// [timestamp, value] pairs. The real ones are hundreds of megabytes; this is
-// the same shape at a size a benchmark can hold twice.
+// matrixDoc is a Prometheus-style matrix: series of labels and [timestamp, value] pairs.
 func matrixDoc(series, points int) []byte {
 	var b bytes.Buffer
 	b.WriteString(`{"status":"success","data":{"resultType":"matrix","result":[`)
@@ -32,10 +29,8 @@ func matrixDoc(series, points int) []byte {
 	return b.Bytes()
 }
 
-// BenchmarkStreamMatrix is the comparison the streaming reader is for:
-// io.ReadAll and then walk, against walking as it arrives. The allocation
-// columns are the point — the in-memory form's B/op is the document, the
-// stream's is its buffer — and ns/op says what that costs.
+// BenchmarkStreamMatrix compares io.ReadAll and an in-memory walk with streaming. Its B/op
+// is the document for the former and the buffer for the latter.
 func BenchmarkStreamMatrix(b *testing.B) {
 	doc := matrixDoc(200, 240)
 	b.Logf("document: %.1f MB", float64(len(doc))/(1<<20))
@@ -65,8 +60,7 @@ func BenchmarkStreamMatrix(b *testing.B) {
 			}
 		}
 	})
-	// One reader across a stream of documents, which is what a client that
-	// makes the same query repeatedly does: the buffer is paid for once.
+	// One reader across documents pays for the buffer once.
 	b.Run("stream_reused", func(b *testing.B) {
 		b.SetBytes(int64(len(doc)))
 		b.ReportAllocs()
@@ -78,7 +72,6 @@ func BenchmarkStreamMatrix(b *testing.B) {
 			}
 		}
 	})
-	// The nested walk a caller actually writes: every point of every series.
 	b.Run("stream_points", func(b *testing.B) {
 		b.SetBytes(int64(len(doc)))
 		b.ReportAllocs()
@@ -95,9 +88,8 @@ func BenchmarkStreamMatrix(b *testing.B) {
 
 var streamSink int
 
-// BenchmarkStreamShapes is the throughput of the streaming walk against the
-// in-memory one over the element kinds whose skip differs, with the reader
-// handing out realistic block sizes.
+// BenchmarkStreamShapes compares the streaming and in-memory walks over the element kinds
+// whose skips differ.
 func BenchmarkStreamShapes(b *testing.B) {
 	docs := map[string][]byte{
 		"scalars": walkScalarArray(2000),
@@ -125,12 +117,8 @@ func BenchmarkStreamShapes(b *testing.B) {
 				}
 			}
 		})
-		// The same walk with the Reader reused, which is what separates the
-		// WALK from the setup: a fresh Reader allocates the buffer, and on a
-		// document of a few kilobytes that allocation is most of the row above
-		// — 3.3 us of the 3.5 a NewReader costs is the 64 KiB make, two thirds
-		// of which is the GC work an allocation rate buys. Read a fresh-Reader
-		// row against its in-memory twin only with this one beside it.
+		// Reusing the Reader isolates the walk: on a small document, allocating the
+		// buffer dominates the row above.
 		b.Run(name+"/stream_reused", func(b *testing.B) {
 			b.SetBytes(int64(len(doc)))
 			b.ReportAllocs()
@@ -145,8 +133,7 @@ func BenchmarkStreamShapes(b *testing.B) {
 	}
 }
 
-// BenchmarkStreamSkipToKey measures the descent: the wanted key sits after a
-// megabyte of members the walk never buffers.
+// BenchmarkStreamSkipToKey measures the descent past a megabyte of unwanted members.
 func BenchmarkStreamSkipToKey(b *testing.B) {
 	var sb strings.Builder
 	sb.WriteString(`{"skip":[`)
@@ -169,8 +156,7 @@ func BenchmarkStreamSkipToKey(b *testing.B) {
 	}
 }
 
-// recordDoc is a flat record of the width an API response has: the shape a
-// member walk pays a key read and a separator for, once each per member.
+// recordDoc is a flat record, as an API response has.
 func recordDoc(members int) []byte {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -184,11 +170,8 @@ func recordDoc(members int) []byte {
 	return b.Bytes()
 }
 
-// descentDoc is a record whose wanted key is last, with members that are
-// themselves small objects: every one of them is read and stepped over, and
-// every one of them is buffered — which is what separates this from
-// [BenchmarkStreamSkipToKey], whose single skipped sibling is far larger than
-// the buffer.
+// descentDoc's wanted key is last, after members that each fit the buffer, unlike
+// [BenchmarkStreamSkipToKey]'s.
 func descentDoc(members int) []byte {
 	var b bytes.Buffer
 	b.WriteByte('{')
@@ -199,9 +182,7 @@ func descentDoc(members int) []byte {
 	return b.Bytes()
 }
 
-// largeElementDoc holds elements several times the buffer, which is the case
-// the resumable scanner exists for: each one has to be assembled across many
-// refills before its callback can see it.
+// largeElementDoc holds elements several times the buffer, each assembled over many refills.
 func largeElementDoc(elems, rows int) []byte {
 	var b bytes.Buffer
 	b.WriteByte('[')
@@ -222,10 +203,7 @@ func largeElementDoc(elems, rows int) []byte {
 	return b.Bytes()
 }
 
-// BenchmarkStreamObjectEach is the member walk against the in-memory one over
-// the same record. The reader is reused, as a client making the same request
-// repeatedly does, so what is measured is the walk rather than the buffer —
-// [BenchmarkStreamMatrix] measures a reader per document as well.
+// BenchmarkStreamObjectEach compares the member walks over one record, with a reused reader.
 func BenchmarkStreamObjectEach(b *testing.B) {
 	doc := recordDoc(45)
 	fn := func(k string, v []byte) error { streamSink += len(k) + len(v); return nil }
@@ -251,8 +229,7 @@ func BenchmarkStreamObjectEach(b *testing.B) {
 	})
 }
 
-// BenchmarkStreamDescent is the path descent every Get and every keyed walk
-// begins with: the members before the wanted key are read and stepped over.
+// BenchmarkStreamDescent measures stepping over the members before the wanted key.
 func BenchmarkStreamDescent(b *testing.B) {
 	doc := descentDoc(60)
 	count := func(v []byte) error { streamSink += len(v); return nil }
@@ -291,10 +268,8 @@ func BenchmarkStreamDescent(b *testing.B) {
 	})
 }
 
-// BenchmarkStreamLargeElements walks elements far larger than the buffer, so
-// every one of them is assembled by the resumable scanner across refills. It
-// is the shape that says whether a value the walk DOES want is scanned once or
-// several times over.
+// BenchmarkStreamLargeElements walks elements far larger than the buffer, which must be
+// scanned once however many refills they take.
 func BenchmarkStreamLargeElements(b *testing.B) {
 	doc := largeElementDoc(8, 3000)
 	b.Logf("element: %.0f KB, buffer: 64 KB", float64(len(doc))/8/1024)

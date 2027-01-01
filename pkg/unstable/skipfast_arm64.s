@@ -1,28 +1,18 @@
 #include "textflag.h"
 
-// bitWeights<> is the per-byte bit-position weight {1,2,...,128} repeated over
-// both 8-lane halves, used to turn a 0x00/0xFF compare mask into a packed bitmask.
+// The bit weights that turn a 0x00/0xFF compare mask into a packed bitmask, one set for
+// each 8-lane half.
 DATA bitWeights<>+0(SB)/8, $0x8040201008040201
 DATA bitWeights<>+8(SB)/8, $0x8040201008040201
 GLOBL bitWeights<>(SB), RODATA|NOPTR, $16
 
-// A "class fold" turns splat s, compared against all four 16-byte chunks (V6..V9),
-// into the 64-bit class mask for the block — chunk k's 16 bits at bit offset 16k.
+// A class fold compares the block's four 16-byte chunks (V6..V9) with splat s and packs
+// the result into a 64-bit mask, chunk k at bit 16k. Each compare is ANDed with the bit
+// weights, and a four-step ADDP cascade sums each 8-lane half to one byte: P=ADDP(A0,A1),
+// Q=ADDP(A2,A3), R=ADDP(P,Q), S=ADDP(R,R). ADDP(Vn,Vm) puts Vn's pairwise sums in the low
+// half, so chunk order is kept, and a half sums to at most 255.
 //
-// Each chunk's compare (lanes 0x00/0xFF) is ANDed with the {1,2,...,128} bit
-// weights, so a matching lane becomes its bit value. A four-step ADDP cascade then
-// collapses each chunk's two 8-lane halves to one byte (the half's 8-bit mask) and
-// packs all four chunks into the low eight bytes in order
-// [lo0,hi0,lo1,hi1,lo2,hi2,lo3,hi3] — which is exactly the 64-bit mask, chunk k at
-// bit 16k — so one VMOV of the D lane lifts the whole result. (ADDP(Vn,Vm) puts the
-// pairwise sums of Vn in the low half, Vm in the high half; the cascade P=ADDP(A0,
-// A1), Q=ADDP(A2,A3), R=ADDP(P,Q), S=ADDP(R,R) keeps chunk order and never
-// overflows a byte — a full 8-lane half sums to 255.) This replaces a per-chunk
-// gather that did four cross-domain VMOVs and twelve ADDPs plus shift/OR stitching.
-//
-// CLASS3 is that fold stopped one cascade step short: dst holds R = ADDP(P,Q),
-// whose 16 bytes are [c0(0-3),c0(4-7),c0(8-11),c0(12-15), c1(...)] in the low half
-// and chunks 2,3 in the high half. One more ADDP packs it to the 64-bit mask.
+// CLASS3 stops one step short, leaving R in dst. Clobbers V21-V23.
 #define CLASS3(s, dst) \
 	VCMEQ s, V6.B16, dst            \
 	VAND  V16.B16, dst, dst         \
@@ -36,13 +26,8 @@ GLOBL bitWeights<>(SB), RODATA|NOPTR, $16
 	VADDP V23.B16, V22.B16, V22.B16 \
 	VADDP V22.B16, dst, dst
 
-// CLASS2 finishes TWO classes with a single shared final ADDP, which is what makes
-// it cheaper than two CLASS folds. ADDP(Vn,Vm) puts pairwise(Vn) in the low half
-// and pairwise(Vm) in the high half, and the last cascade step of a class is
-// exactly pairwise(R) — so feeding it class a's R and class b's R packs both
-// masks into one register at once: D[0] is a's, D[1] is b's. That drops the
-// per-class cascade from four ADDPs to three-and-a-half, i.e. two vector ops per
-// 64-byte block (52 -> 50), on a loop measured to be vector-issue-bound.
+// CLASS2 finishes two classes with one shared final ADDP: D[0] is sa's mask, D[1] is
+// sb's. Clobbers V17, V20-V23.
 #define CLASS2(sa, sb, da, db) \
 	CLASS3(sa, V20.B16)             \
 	CLASS3(sb, V17.B16)             \
@@ -52,16 +37,13 @@ GLOBL bitWeights<>(SB), RODATA|NOPTR, $16
 
 // func maskBlock(b []byte, isArray bool) (quote, bslash, open, close uint64)
 //
-// Returns, for the 64 bytes at b[:64], the bitmap of `"`, `\\`, and the
-// container's open/close brackets — `[`/`]` when isArray, else `{`/`}`; bit j set
-// when b[j] is that byte. NEON; the caller guarantees 64 readable bytes. The
-// 64-byte block is four 16-byte chunks (V6..V9); the classes fold to their 64-bit
-// masks two at a time via the CLASS2 cascade above.
+// Returns the bitmaps of '"', '\\' and the container's open and close brackets ('[' and
+// ']' when isArray, else '{' and '}') in b[:64]; bit j is b[j]. The caller guarantees 64
+// readable bytes.
 TEXT ·maskBlock(SB), NOSPLIT, $0-64
 	MOVD  b_base+0(FP), R0
 	VMOVI $0x22, V0.B16        // '"'
 	VMOVI $0x5c, V1.B16        // '\\'
-	// Select the container's bracket splats: '['/']' for an array, else '{'/'}'.
 	MOVBU isArray+24(FP), R1
 	CBNZ  R1, arrayBrackets
 	VMOVI $0x7b, V2.B16        // '{'
@@ -85,9 +67,8 @@ haveBrackets:
 	MOVD R13, close+56(FP)
 	RET
 
-// POPCNT64 counts the set bits of GP register rs into rd through the vector
-// unit (arm64 has no GP popcount) — the same FMOV/CNT/UADDLV sequence the
-// compiler emits for bits.OnesCount64. Clobbers V24.
+// POPCNT64 counts the set bits of rs into rd; arm64 has no general-register popcount.
+// Clobbers V24.
 #define POPCNT64(rs, rd) \
 	FMOVD   rs, F24          \
 	VCNT    V24.B8, V24.B8   \
@@ -96,24 +77,10 @@ haveBrackets:
 
 // func skipBlocks(data []byte, pos, depth int, isArray bool) (end, ndepth int, prevEscaped, prevInString uint64)
 //
-// The arm64 whole-loop form of skipContainerFast's block scan (see the amd64
-// twin in skipfast_amd64.s): splats and the bit-weight vector loaded once,
-// depth/prevEscaped/prevInString carried in registers, and the same fast paths
-// as the Go loop — skip the escape math when no backslash is in play, skip the
-// prefix XOR when the block has no unescaped quote, and update depth with
-// popcounts in bulk whenever the block cannot cross depth 0. Per block it does
-// exactly the work maskBlock + the Go bit math did, minus the per-block call,
-// four results through memory, five splat builds and the isArray branch.
+// The NEON form of the amd64 skipBlocks (skipfast_amd64.s), with the same fast paths.
 //
-// Like the amd64 twin it takes the final < 64 bytes as one more block, the
-// buffer's last 64 with the lanes before the cursor shifted out (tailBlock), so
-// it consumes the whole buffer from pos (skipBlocksTakesTail).
-//
-// Unlike the amd64 twin there is no carryless-multiply prefix XOR: the mask is
-// in the GP domain (the escape math needs GP add-with-carry) and a
-// GP->SIMD->GP round trip for PMULL costs more on M-class cores than the
-// shift-XOR chain — which arm64's shifted-register EOR does in six single
-// instructions anyway.
+// The prefix XOR is six shifted-register EORs: the mask is in a general register, and the
+// round trip to the vector unit for PMULL costs more.
 //
 // Register map: R0=data base, R1=len-64 (last valid block start), R2=pos,
 // R16=data cursor (R0+R2), R3=depth, R4=prevEscaped (0/1), R5=prevInString
@@ -152,8 +119,8 @@ blockLoop:
 	CLASS2(V2.B16, V3.B16, R12, R13)  // open, close
 
 blockBody:
-	// escaped (R15): skip the add-carry chain when no backslash in the block
-	// and none pending from the previous one.
+	// escaped (R15): skip the add-carry chain when no backslash in the block and none
+	// pending from the previous one.
 	ORR  R4, R11, R7
 	CBNZ R7, computeEscaped
 	MOVD ZR, R15
@@ -170,9 +137,7 @@ computeEscaped:
 	EOR  R6, R8, R8
 	AND  R7, R8, R15           // escaped = (evenBits ^ invertMask) & follows
 haveEscaped:
-	// inStr (R14): a block with no unescaped quote cannot change the
-	// in-string state; otherwise the prefix XOR runs as six shifted-register
-	// EORs (x ^= x<<1; x<<2; ... x<<32).
+	// inStr (R14): a block with no unescaped quote cannot change the in-string state.
 	BIC  R15, R10, R7          // q = quote &^ escaped
 	CBNZ R7, computeInStr
 	MOVD R5, R14
@@ -195,7 +160,7 @@ haveInStr:
 	POPCNT64(R13, R8)          // nc = popcount(cl)
 	CMP  R8, R3
 	BGT  bulk                  // depth > closes: no crossing possible
-	// Per-bit walk in byte order: only blocks that might close the container.
+	// Walk the brackets in byte order: this block might close the container.
 bitLoop:
 	CBZ  R7, nextBlock
 	RBIT R7, R9
@@ -225,16 +190,10 @@ nextBlock:
 	JMP  blockLoop
 
 tailBlock:
-	// Fewer than 64 bytes are left from pos. Classify the buffer's LAST 64 —
-	// the caller guarantees it holds that many — and shift every bitmap right
-	// by the lanes before pos, so bit 0 is pos again: the shift drops the
-	// bytes the loop already accounted for and brings in zeros above the end,
-	// and a zero byte is not a quote, a backslash or a bracket. The block math
-	// then runs unchanged, and after it pos+64 is past the end, so the next
-	// trip lands in exhausted. This is the block the Go continuation used to
-	// build through a maskBlock call (see skipContainerBlocks), which on the
-	// last element of every array and the last unknown member of every
-	// document was a frame, a call and four results through memory.
+	// Fewer than 64 bytes are left from pos. Classify the buffer's last 64, which the
+	// caller guarantees, and shift the bitmaps right by the lanes before pos so that bit
+	// 0 is pos again. The zeros shifted in are inert. After this block pos+64 is past the
+	// end, so the next trip lands in exhausted.
 	ADD  $64, R1, R7
 	CMP  R7, R2
 	BGE  exhausted

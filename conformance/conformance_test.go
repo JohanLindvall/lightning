@@ -14,11 +14,9 @@ import (
 	"github.com/JohanLindvall/lightning/pkg/unstable"
 )
 
-// TestConformance decodes test.json with the generated UnmarshalJSON and checks
-// every field, exercising all supported types and the nocopy/lax/unwrap/pipe/skip
-// tag options. Expected values are spelled out (not compared against
-// encoding/json) because several options — unwrap, lax, pipe alternate names —
-// are lightning-specific semantics encoding/json does not share.
+// TestConformance checks every field of Doc decoded from test.json. Expected values are
+// spelled out because encoding/json does not share the unwrap, lax and alternate-name
+// options.
 func TestConformance(t *testing.T) {
 	data, err := os.ReadFile("test.json")
 	if err != nil {
@@ -90,13 +88,12 @@ func TestConformance(t *testing.T) {
 		{"Any", d.Any, float64(3.5)},
 		{"Anys", d.Anys, []any{true, "x", float64(2)}},
 
-		// "EdgeStatus" is the pipe alternate name for the Status field.
+		// test.json uses the alternate name "EdgeStatus".
 		{"Status", d.Status, 503},
-		// json:"-" is never filled even though test.json has an "Ignored" key.
+		// test.json has an "Ignored" key.
 		{"Ignored", d.Ignored, 0},
-		// unwrap: the embedded JSON string decodes into the nested struct.
 		{"Embedded", d.Embedded, Nested{Name: "emb", Count: 3}},
-		// lax: the string value for an int field is skipped, leaving zero.
+		// test.json holds a string.
 		{"LaxSkip", d.LaxSkip, 0},
 	}
 
@@ -106,7 +103,6 @@ func TestConformance(t *testing.T) {
 		}
 	}
 
-	// Time fields compared with time.Equal (wall-clock + monotonic agnostic).
 	if !d.Time.Equal(wantTime) {
 		t.Errorf("Time = %v, want %v", d.Time, wantTime)
 	}
@@ -115,10 +111,7 @@ func TestConformance(t *testing.T) {
 	}
 }
 
-// TestTrailingCommaRejected locks the rotated member/element loops: a trailing
-// comma before a closing bracket is an error in every decoder shape — object,
-// slice (generated and batched), fixed array, map, and the dynamic any path —
-// exactly as encoding/json rejects it.
+// TestTrailingCommaRejected covers every decoder shape.
 func TestTrailingCommaRejected(t *testing.T) {
 	cases := []string{
 		`{"str":"x",}`,                        // object member loop
@@ -142,7 +135,6 @@ func TestTrailingCommaRejected(t *testing.T) {
 			t.Errorf("UnmarshalJSON(%q) accepted a trailing comma", in)
 		}
 	}
-	// Empty containers are unaffected by the loop rotation.
 	for _, in := range []string{`{}`, `{"ints":[]}`, `{"strs":[]}`, `{"m":{}}`, `{"anys":[]}`, `{"arr":[]}`} {
 		var d Doc
 		if err := d.UnmarshalJSON([]byte(in)); err != nil {
@@ -151,8 +143,6 @@ func TestTrailingCommaRejected(t *testing.T) {
 	}
 }
 
-// TestSliceRoot covers a named slice root type (array-root JSON): the generator
-// emits UnmarshalJSON on PointList itself.
 func TestSliceRoot(t *testing.T) {
 	var got PointList
 	if err := got.UnmarshalJSON([]byte(`[{"x":1,"y":2,"tag":"a"},{"x":3,"y":4,"tag":"b"}]`)); err != nil {
@@ -162,14 +152,12 @@ func TestSliceRoot(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
-	// null -> nil slice
 	var n PointList
 	if err := n.UnmarshalJSON([]byte(`null`)); err != nil || n != nil {
 		t.Fatalf("null: got %#v err %v, want nil", n, err)
 	}
 }
 
-// TestMapRoot covers a named map root type (object-root data map).
 func TestMapRoot(t *testing.T) {
 	var got ScoreMap
 	if err := got.UnmarshalJSON([]byte(`{"a":1,"b":2,"c":3}`)); err != nil {
@@ -184,8 +172,7 @@ func TestMapRoot(t *testing.T) {
 	}
 }
 
-// TestNoCopyDirective covers //lightning:nocopy on a map root: the keys and
-// string values alias the input instead of being copied.
+// TestNoCopyDirective checks that a nocopy map root's keys alias the input.
 func TestNoCopyDirective(t *testing.T) {
 	data := []byte(`{"alpha":"one","beta":"two"}`)
 	var m NoCopyMap
@@ -195,7 +182,6 @@ func TestNoCopyDirective(t *testing.T) {
 	if !reflect.DeepEqual(m, NoCopyMap{"alpha": "one", "beta": "two"}) {
 		t.Fatalf("got %#v", m)
 	}
-	// A key must alias data (its bytes live inside the input), not be a copy.
 	base := uintptr(unsafe.Pointer(&data[0]))
 	for k := range m {
 		kp := uintptr(unsafe.Pointer(unsafe.StringData(k)))
@@ -205,10 +191,8 @@ func TestNoCopyDirective(t *testing.T) {
 	}
 }
 
-// TestDestructiveDirective covers //lightning:destructive: an escaped string value is
-// unescaped into the input buffer (aliasing and mutating it), an escape-free value
-// aliases the input unchanged, and both decode to the same string the slow path
-// would produce.
+// TestDestructiveDirective checks that an escaped string is unescaped into the input
+// buffer, aliasing and mutating it.
 func TestDestructiveDirective(t *testing.T) {
 	orig := `{"name":"a\/b\tc","tags":["plain","x\ny"]}`
 	data := []byte(orig)
@@ -219,23 +203,17 @@ func TestDestructiveDirective(t *testing.T) {
 	if d.Name != "a/b\tc" || len(d.Tags) != 2 || d.Tags[0] != "plain" || d.Tags[1] != "x\ny" {
 		t.Fatalf("got %#v", d)
 	}
-	// The escaped name was unescaped in place, so it must alias the input...
 	base := uintptr(unsafe.Pointer(&data[0]))
 	np := uintptr(unsafe.Pointer(unsafe.StringData(d.Name)))
 	if np < base || np >= base+uintptr(len(data)) {
 		t.Errorf("name %q does not alias input (not decoded in place)", d.Name)
 	}
-	// ...and the input must have been mutated by the in-place unescape.
 	if string(data) == orig {
 		t.Errorf("input was not mutated; in-place unescape did not write through")
 	}
 
-	// The null rule has to hold here too, including on a buffer this decoder has
-	// already rewritten: a nocopy string field clears on null (the documented
-	// leaf divergence — see readInto) and a slice field nils (parity). Worth a
-	// case of its own because destructive is the one mode that mutates data while
-	// decoding it, so a later field's null is read out of a buffer that no longer
-	// matches the caller's original bytes.
+	// Null clears a nocopy string, a documented divergence, and nils a slice, as in
+	// encoding/json.
 	seeded := DestructiveDoc{Name: "keep", Tags: []string{"t"}}
 	nulls := []byte(`{"name":null,"tags":null}`)
 	if err := seeded.UnmarshalJSON(nulls); err != nil {
@@ -247,8 +225,7 @@ func TestDestructiveDirective(t *testing.T) {
 	if seeded.Tags != nil {
 		t.Errorf("null left a slice field at %v, want nil", seeded.Tags)
 	}
-	// And with a *mutating* read earlier in the same document, so the null is
-	// decoded after the in-place unescape has written into the buffer.
+	// The null is read after the in-place unescape has written to the buffer.
 	mixed := []byte(`{"tags":["a\tb","c\nd"],"name":null}`)
 	seeded2 := DestructiveDoc{Name: "keep2"}
 	if err := seeded2.UnmarshalJSON(mixed); err != nil {
@@ -259,18 +236,12 @@ func TestDestructiveDirective(t *testing.T) {
 	}
 }
 
-// arenaDocStd strips ArenaDoc's UnmarshalJSON so encoding/json decodes it by
-// reflection, giving the parity baseline (ArenaKey never had a method: it is
-// referenced by ArenaDoc, so its decoder is internal).
+// arenaDocStd is a methodless twin. ArenaKey is nested, so it has no method to strip.
 type arenaDocStd ArenaDoc
 
-// TestArenaDirective covers //lightning:arena end to end: the decoded value must
-// equal encoding/json's bit for bit (the arena changes where backings live, never
-// what is decoded), covering adjacent small carves, sub-8-byte element kinds, the
-// over-threshold direct-make fallback, and null/empty arrays. Then the safety
-// property: growing one arena-backed slice must reallocate (exact counts leave
-// len == cap) and leave every sibling carve intact. Finally, decoding again into
-// the same value must replace contents, reusing backings without a fresh carve.
+// TestArenaDirective checks that the arena changes only where backings live: values
+// match encoding/json, appending to one slice leaves its siblings intact, and reuse
+// replaces the contents.
 func TestArenaDirective(t *testing.T) {
 	doc := `{
 	  "name": "anim",
@@ -288,16 +259,12 @@ func TestArenaDirective(t *testing.T) {
 	if err := json.Unmarshal([]byte(doc), &want); err != nil {
 		t.Fatal(err)
 	}
-	// One deliberate, pre-existing divergence from encoding/json (not an arena
-	// behavior): lightning decodes a JSON [] to a nil slice, the stdlib to a
-	// non-nil empty one. Normalize the baseline; everything else must match.
+	// lightning decodes [] to a nil slice; encoding/json's is empty but non-nil.
 	want.Keys[1].Rot = nil
 	if !reflect.DeepEqual(got, ArenaDoc(want)) {
 		t.Fatalf("arena decode diverges from encoding/json:\n got %#v\nwant %#v", got, want)
 	}
 
-	// Sibling safety: append far past Keys[0].Pos's capacity and then mutate the
-	// grown copy; no other carve may change.
 	if cap(got.Keys[0].Pos) != len(got.Keys[0].Pos) {
 		t.Fatalf("exact count should leave len == cap, got len %d cap %d", len(got.Keys[0].Pos), cap(got.Keys[0].Pos))
 	}
@@ -311,8 +278,6 @@ func TestArenaDirective(t *testing.T) {
 		t.Fatalf("append to one arena slice disturbed a sibling: %#v", got.Keys)
 	}
 
-	// Reuse: decode a second document into the same value; contents must be
-	// replaced (not appended) and still match encoding/json exactly.
 	doc2 := `{"name":"anim2","keys":[{"pos":[9.5],"rot":[4,5],"cnt":[],"time":1}]}`
 	if err := got.UnmarshalJSON([]byte(doc2)); err != nil {
 		t.Fatal(err)
@@ -321,15 +286,11 @@ func TestArenaDirective(t *testing.T) {
 	if err := json.Unmarshal([]byte(doc2), &want2); err != nil {
 		t.Fatal(err)
 	}
-	want2.Keys[0].Cnt = nil // the []-to-nil normalization again
+	want2.Keys[0].Cnt = nil // [] decodes to nil
 	if !reflect.DeepEqual(got, ArenaDoc(want2)) {
 		t.Fatalf("arena reuse decode diverges:\n got %#v\nwant %#v", got, want2)
 	}
 
-	// Arena on a recursive schema: the decoders thread depth AND the arena, so a
-	// nested document must decode correctly (parameter-order bugs between the two
-	// extra parameters would break this immediately) and still enforce the depth
-	// bound.
 	var tree ArenaTree
 	if err := tree.UnmarshalJSON([]byte(`{"vals":[1,2],"kids":[{"vals":[3],"kids":[{"vals":[4,5,6]}]}]}`)); err != nil {
 		t.Fatal(err)
@@ -344,8 +305,8 @@ func TestArenaDirective(t *testing.T) {
 	}
 }
 
-// bigInts renders "0,1,…,n-1", a scalar array big enough to cross the arena's
-// carve threshold so the direct-make fallback is exercised in a real decode.
+// bigInts renders "0,1,…,n-1". A large n crosses the arena's carve threshold, so the
+// slice is allocated directly.
 func bigInts(n int) string {
 	b := make([]byte, 0, 4*n)
 	for i := 0; i < n; i++ {
@@ -357,7 +318,7 @@ func bigInts(n int) string {
 	return string(b)
 }
 
-// nestTree builds a JSON document of n nested Tree levels: {"kids":[{"kids":[…]}]}.
+// nestTree builds n nested Tree levels around a leaf: {"kids":[{"kids":[…]}]}.
 func nestTree(n int) []byte {
 	var b []byte
 	for i := 0; i < n; i++ {
@@ -370,14 +331,9 @@ func nestTree(n int) []byte {
 	return b
 }
 
-// TestRecursiveTypeDepthLimit covers the generator's cycle detection. Tree's
-// decoder and its []*Tree slice decoder call each other, so a nested document
-// recurses once per level; before the depth counter, input like the 2-million-level
-// case below overflowed the goroutine stack — a *fatal* error that recover cannot
-// catch, taking the process down rather than returning an error. The generator now
-// detects the cycle and threads a depth parameter through exactly those decoders.
+// TestRecursiveTypeDepthLimit checks that deep nesting returns ErrMaxDepth rather than
+// overflowing the goroutine stack, which recover cannot catch.
 func TestRecursiveTypeDepthLimit(t *testing.T) {
-	// A moderate nesting decodes normally, all the way down.
 	var tr Tree
 	if err := tr.UnmarshalJSON(nestTree(100)); err != nil {
 		t.Fatalf("100 levels should decode: %v", err)
@@ -397,8 +353,6 @@ func TestRecursiveTypeDepthLimit(t *testing.T) {
 		t.Errorf("deepest node Name = %q, want \"leaf\"", n.Name)
 	}
 
-	// Past the bound it reports an error instead of crashing. The 2-million case is
-	// the regression test: that is the shape that used to be fatal.
 	for _, levels := range []int{unstable.MaxDepth + 1, 2_000_000} {
 		var deep Tree
 		err := deep.UnmarshalJSON(nestTree(levels))
@@ -408,10 +362,9 @@ func TestRecursiveTypeDepthLimit(t *testing.T) {
 	}
 }
 
-// TestMutuallyRecursiveTypeDepthLimit is the two-type cycle: Ring1 -> Ring2 ->
-// Ring1, reached through RingRoot, which is itself not on the cycle and so only
-// passes the counter down. It checks the cycle search follows edges rather than
-// only spotting a direct self-reference.
+// TestMutuallyRecursiveTypeDepthLimit covers a two-type cycle reached from a root
+// outside it, so the cycle search must follow edges rather than spot a direct
+// self-reference.
 func TestMutuallyRecursiveTypeDepthLimit(t *testing.T) {
 	nest := func(n int) []byte {
 		var b []byte
@@ -441,21 +394,20 @@ func TestMutuallyRecursiveTypeDepthLimit(t *testing.T) {
 	}
 }
 
-// The builders below return a document nested n levels deep in their shape's own
-// unit, with an empty innermost container.
+// The builders below return a document nested n levels deep in their shape's own unit,
+// with an empty innermost container.
 
-// nestArrays is n nested arrays: [[[]]] for n = 3.
+// nestArrays gives [[[]]] for n = 3.
 func nestArrays(n int) []byte {
 	return []byte(strings.Repeat("[", n) + strings.Repeat("]", n))
 }
 
-// nestObjects is n nested objects under the key "k": {"k":{"k":{}}} for n = 3.
+// nestObjects gives {"k":{"k":{}}} for n = 3.
 func nestObjects(n int) []byte {
 	return []byte(strings.Repeat(`{"k":`, n-1) + "{}" + strings.Repeat("}", n-1))
 }
 
-// nestAlternating is n levels alternating an array and an object, array first:
-// [{"k":[]}] for n = 3.
+// nestAlternating alternates arrays and objects, array first: [{"k":[]}] for n = 3.
 func nestAlternating(n int) []byte {
 	var b []byte
 	for d := 0; d < n-1; d++ {
@@ -480,26 +432,18 @@ func nestAlternating(n int) []byte {
 	return b
 }
 
-// nestPairs is n nested PairList levels, each one pair whose first member is the
-// next level: [[[[],[]]],[]] for n = 2.
+// nestPairs gives n PairList levels: [[[[],[]]],[]] for n = 2.
 func nestPairs(n int) []byte {
 	return []byte(strings.Repeat("[[", n) + "[]" + strings.Repeat(",[]]]", n))
 }
 
-// TestNamedContainerCycleDepthLimit covers cycles that run through no struct at
-// all — a named slice or map type whose elements lead back to itself — as a root
-// and reached through a struct field. Only slice, array and map decoders recurse
-// on such a cycle, so they are the frames that must count its levels; while they
-// did not, 20,000 levels decoded without error and deep enough input overflowed
-// the goroutine stack, the fatal error the depth bound exists to prevent.
-//
-// Each shape is checked right at the bound rather than only far past it: MaxDepth
-// of its levels decode and one more is ErrMaxDepth, which pins where the count
-// happens as well as that it happens.
+// TestNamedContainerCycleDepthLimit covers cycles through no struct, where the slice,
+// array and map decoders must count the levels. Testing MaxDepth and MaxDepth+1 pins
+// where each level is counted.
 func TestNamedContainerCycleDepthLimit(t *testing.T) {
 	inField := func(key string, inner func(int) []byte) func(int) []byte {
 		return func(n int) []byte {
-			// The struct is the first level, so the field holds n-1.
+			// The struct is the first level.
 			return append(append([]byte(`{"`+key+`":`), inner(n-1)...), '}')
 		}
 	}
@@ -530,7 +474,6 @@ func TestNamedContainerCycleDepthLimit(t *testing.T) {
 		})
 	}
 
-	// The levels that decode are really decoded, all the way down.
 	var l NestList
 	if err := l.UnmarshalJSON(nestArrays(100)); err != nil {
 		t.Fatal(err)
@@ -555,12 +498,8 @@ func TestNamedContainerCycleDepthLimit(t *testing.T) {
 	}
 }
 
-// TestNonRecursiveTypesTakeNoDepthParam is the other half of the contract: the
-// depth counter is threaded *only* through decoders that can reach a cycle, so a
-// schema without one generates exactly the code it did before and pays nothing.
-// Doc is large and cycle-free, so its decoder must still have the three-parameter
-// signature — asserted by the compiler here, since a depth parameter would make
-// this call fail to build.
+// TestNonRecursiveTypesTakeNoDepthParam decodes the cycle-free roots, whose decoders
+// carry no depth counter.
 func TestNonRecursiveTypesTakeNoDepthParam(t *testing.T) {
 	raw, err := os.ReadFile("test.json")
 	if err != nil {
@@ -570,7 +509,6 @@ func TestNonRecursiveTypesTakeNoDepthParam(t *testing.T) {
 	if err := d.UnmarshalJSON(raw); err != nil {
 		t.Fatal(err)
 	}
-	// PointList and ScoreMap are cycle-free roots too.
 	var pl PointList
 	if err := pl.UnmarshalJSON([]byte(`[{"x":1,"y":2,"tag":"a"}]`)); err != nil {
 		t.Fatal(err)
@@ -581,20 +519,8 @@ func TestNonRecursiveTypesTakeNoDepthParam(t *testing.T) {
 	}
 }
 
-// TestSliceReuseReplaces locks the rule that decoding an array into a slice
-// *replaces* its contents rather than appending to them, which is what
-// encoding/json documents: "Unmarshal resets the slice length to zero and then
-// appends each element to the slice."
-//
-// It is a regression test for a real bug: every slice decoder started from
-// `*out` rather than `(*out)[:0]`, so decoding a second document into the same
-// value accumulated — [1,2] read twice became [1,2,1,2] — silently, with no error,
-// and a caller reusing a target to avoid allocation (the whole reason to reuse one)
-// grew it without bound. No benchmark caught it because every benchmark decodes
-// into a freshly declared value.
-//
-// The backing array must still be kept, or reuse would start allocating; that half
-// is checked by TestSliceReuseKeepsBacking below.
+// TestSliceReuseReplaces checks that decoding into a non-empty slice replaces its
+// contents, as in encoding/json, rather than appending to them.
 func TestSliceReuseReplaces(t *testing.T) {
 	first := []byte(`{"ints":[1,2,3],"strs":["a","b","c"],"floats":[1.5,2.5],` +
 		`"grid":[[1,2],[3,4]],"items":[{"name":"x","count":1},{"name":"y","count":2}],` +
@@ -632,7 +558,6 @@ func TestSliceReuseReplaces(t *testing.T) {
 		t.Errorf("Anys = %v, want %v", got, want)
 	}
 
-	// A named slice root type takes the same path and the same rule.
 	var pl PointList
 	if err := pl.UnmarshalJSON([]byte(`[{"x":1,"y":1,"tag":"a"},{"x":2,"y":2,"tag":"b"}]`)); err != nil {
 		t.Fatal(err)
@@ -644,8 +569,7 @@ func TestSliceReuseReplaces(t *testing.T) {
 		t.Errorf("PointList = %+v, want one element tagged z", pl)
 	}
 
-	// A nocopy slice (DestructiveDoc.Tags) too. Its own input must stay writable,
-	// so give each decode its own buffer.
+	// The decoder mutates its input, so each decode gets its own buffer.
 	var dd DestructiveDoc
 	for _, s := range []string{`{"tags":["a","b"]}`, `{"tags":["z"]}`} {
 		if err := dd.UnmarshalJSON([]byte(s)); err != nil {
@@ -657,10 +581,8 @@ func TestSliceReuseReplaces(t *testing.T) {
 	}
 }
 
-// TestSliceReuseKeepsBacking is the performance half of the reuse rule: resetting
-// the length must reuse the backing array, so decoding repeatedly into one value
-// stays allocation-free. Throwing the array away would make the correctness fix a
-// performance regression.
+// TestSliceReuseKeepsBacking checks that reuse keeps the backing array and does not
+// allocate.
 func TestSliceReuseKeepsBacking(t *testing.T) {
 	doc := []byte(`{"ints":[1,2,3,4,5,6,7,8],"floats":[1,2,3,4]}`)
 	var d Doc
@@ -688,17 +610,8 @@ func TestSliceReuseKeepsBacking(t *testing.T) {
 	}
 }
 
-// TestLongKeyDispatch covers the `switch len(key)` dispatch the generator emits for
-// a struct with a JSON name longer than 16 bytes, where names are compared in
-// <=16-byte chunks so no comparison becomes a runtime.memequal call.
-//
-// The chunking is the part that can go subtly wrong, so the cases are chosen to
-// break a careless implementation rather than to look representative:
-// sharedPrefix16xxA and sharedPrefix16xxB are the same length and share their entire
-// first 16-byte chunk, so comparing only the first chunk would swap them; the 33-byte
-// name needs three chunks (16 + 16 + 1); exactly16bytes__ sits on the boundary where
-// the compiler still inlines; and Alt's pipe-separated names fall either side of it,
-// so its decode code is emitted in two different length buckets.
+// TestLongKeyDispatch covers the chunked key comparison; LongKeys describes what each
+// name exercises.
 func TestLongKeyDispatch(t *testing.T) {
 	full := []byte(`{
 		"s": 1,
@@ -735,7 +648,6 @@ func TestLongKeyDispatch(t *testing.T) {
 		t.Errorf("ThirtyThreePlus = %q, want \"x\"", lk.ThirtyThreePlus)
 	}
 
-	// The long alternate spelling fills the same field, from the other bucket.
 	var alt LongKeys
 	if err := alt.UnmarshalJSON([]byte(`{"aVeryMuchLongerAlternateName":9}`)); err != nil {
 		t.Fatal(err)
@@ -744,9 +656,7 @@ func TestLongKeyDispatch(t *testing.T) {
 		t.Errorf("Alt via long alternate name = %d, want 9", alt.Alt)
 	}
 
-	// Unknown keys must be skipped, not misrouted: each of these is a near miss
-	// against a real name — differing in the last chunk, one byte too long or short,
-	// or sharing a 16-byte prefix — and none may set any field.
+	// Near misses against real names must not set any field.
 	for _, doc := range []string{
 		`{"sharedPrefix16xxC":1}`,                 // same length, last chunk differs
 		`{"sharedPrefix16xx":1}`,                  // one byte short of two names
@@ -768,13 +678,9 @@ func TestLongKeyDispatch(t *testing.T) {
 	}
 }
 
-// TestLaxDecoderIsolation locks the valueDecoder memo-key fix: lax value
-// decoders must be per-root (prefix + directive marker) like every other
-// generated decoder, so a plain root never inherits a destructive or compact
-// sibling's semantics through a shared lax field type.
+// TestLaxDecoderIsolation checks that a plain root does not inherit a destructive or
+// compact sibling's semantics through a shared lax field type.
 func TestLaxDecoderIsolation(t *testing.T) {
-	// Plain root: decoding must not mutate the input even though a destructive
-	// root with the identical lax field type was generated first.
 	orig := `{"s":"a\nb"}`
 	data := []byte(orig)
 	var p LaxSharedPlain
@@ -788,7 +694,6 @@ func TestLaxDecoderIsolation(t *testing.T) {
 		t.Fatalf("plain root mutated its input: %q", data)
 	}
 
-	// The destructive root itself must still unescape in place.
 	ddata := []byte(orig)
 	var d LaxSharedDestructive
 	if err := d.UnmarshalJSON(ddata); err != nil {
@@ -801,8 +706,6 @@ func TestLaxDecoderIsolation(t *testing.T) {
 		t.Fatal("destructive root did not mutate its input (in-place unescape lost)")
 	}
 
-	// Plain root with a lax any field: whitespaced input must decode even
-	// though a compact root with the identical lax field type exists.
 	var ap LaxSharedAnyPlain
 	if err := ap.UnmarshalJSON([]byte(`{"v": { "a" : 1 }}`)); err != nil {
 		t.Fatal(err)
@@ -812,17 +715,15 @@ func TestLaxDecoderIsolation(t *testing.T) {
 	}
 }
 
-// TestUnwrapWhitespaceBody locks the bounds guard in the generated unwrap
-// closure: a wrapped body that is empty or all whitespace leaves the field at
-// its zero value — it must not panic (the pointer field's null probe used to
-// index one past the end) and must not consume the field's zero state.
+// TestUnwrapWhitespaceBody checks that an empty or all-whitespace wrapped body leaves
+// the field zero, and does not read past the end of the body.
 func TestUnwrapWhitespaceBody(t *testing.T) {
 	cases := []string{
-		`{"p":" "}`,          // single space — the original panic input
-		`{"p":"   \t\n  "}`,  // longer mixed whitespace
-		`{"p":""}`,           // empty body (previously safe; must stay so)
-		`{"s":" "}`,          // *string field, same guard
-		`{"p":" ","s":"\t"}`, // both fields
+		`{"p":" "}`,
+		`{"p":"   \t\n  "}`,
+		`{"p":""}`,
+		`{"s":" "}`,
+		`{"p":" ","s":"\t"}`,
 	}
 	for _, in := range cases {
 		var u UnwrapPtr
@@ -834,7 +735,6 @@ func TestUnwrapWhitespaceBody(t *testing.T) {
 			t.Errorf("UnmarshalJSON(%q): fields not zero: %#v", in, u)
 		}
 	}
-	// A non-empty wrapped body still decodes.
 	var u UnwrapPtr
 	if err := u.UnmarshalJSON([]byte(`{"p":" {\"count\": 7} ","s":"\"hi\""}`)); err != nil {
 		t.Fatal(err)
@@ -844,18 +744,14 @@ func TestUnwrapWhitespaceBody(t *testing.T) {
 	}
 }
 
-// ptrReuseStd strips PtrReuse's generated UnmarshalJSON so encoding/json
-// decodes it by reflection, giving the stdlib-parity baseline.
+// ptrReuseStd is a methodless twin; see TestStdlibTwinsAreReflectionOnly.
 type ptrReuseStd PtrReuse
 
-// TestPointerFieldReuse locks the guarded pointer allocation: decoding into a
-// target whose pointer fields are non-nil must reuse the pointees (stdlib
-// semantics — pointer identity kept, omitted pointee fields left as they were)
-// instead of allocating fresh ones, and null must still nil the pointer.
+// TestPointerFieldReuse checks that a non-nil pointer field keeps its pointee,
+// including pointee fields the document omits, and that null still nils it.
 func TestPointerFieldReuse(t *testing.T) {
 	doc := []byte(`{"p":{"name":"x"}}`)
 
-	// Premise: this is what encoding/json does with a reused non-nil pointer.
 	sp := &Nested{Name: "old", Count: 5}
 	sn := 3
 	std := ptrReuseStd{P: (*Nested)(sp), N: &sn}
@@ -866,7 +762,6 @@ func TestPointerFieldReuse(t *testing.T) {
 		t.Fatalf("stdlib premise changed: %#v (pointee reuse no longer stdlib semantics?)", std)
 	}
 
-	// Lightning must match: same pointer identity, same surviving pointee state.
 	lp := &Nested{Name: "old", Count: 5}
 	ln := 3
 	l := PtrReuse{P: lp, N: &ln}
@@ -883,7 +778,6 @@ func TestPointerFieldReuse(t *testing.T) {
 		t.Error("untouched pointer field must keep its pointee")
 	}
 
-	// null still nils the pointer, and a nil pointer still allocates.
 	if err := l.UnmarshalJSON([]byte(`{"p":null,"n":9}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -892,16 +786,15 @@ func TestPointerFieldReuse(t *testing.T) {
 	}
 }
 
-// byteSliceDocStd strips the generated method for the reflection baseline.
+// byteSliceDocStd is a methodless twin; see TestStdlibTwinsAreReflectionOnly.
 type byteSliceDocStd ByteSliceDoc
 
-// TestByteSliceStdlibParity locks []byte decoding to encoding/json: base64
-// strings and numeric arrays are both accepted (bit-identical results), null
-// is nil, invalid base64 errors, and [N]byte accepts only the numeric form.
+// TestByteSliceStdlibParity checks that []byte accepts base64 strings and numeric
+// arrays, and [N]byte only the array.
 func TestByteSliceStdlibParity(t *testing.T) {
 	cases := []string{
-		`{"b":"AQID"}`,                      // base64 string (stdlib Marshal form)
-		`{"b":[1,2,3]}`,                     // numeric array form
+		`{"b":"AQID"}`,                      // base64 string
+		`{"b":[1,2,3]}`,                     // numeric array
 		`{"b":null}`,                        // null -> nil
 		`{"b":""}`,                          // empty base64 -> empty slice
 		`{"fixed":[7,8,9]}`,                 // [N]byte numeric
@@ -920,7 +813,6 @@ func TestByteSliceStdlibParity(t *testing.T) {
 			t.Errorf("%s:\n stdlib    %#v\n lightning %#v", in, std, l)
 		}
 	}
-	// A named byte-slice root gets base64 exactly like []byte.
 	var blob ByteBlob
 	if err := blob.UnmarshalJSON([]byte(`"aGVsbG8="`)); err != nil || string(blob) != "hello" {
 		t.Errorf("ByteBlob base64 root: %q, %v", blob, err)
@@ -929,7 +821,6 @@ func TestByteSliceStdlibParity(t *testing.T) {
 		t.Errorf("ByteBlob numeric root: %q, %v", blob, err)
 	}
 
-	// Both reject what the other rejects.
 	for _, in := range []string{`{"b":"!!!not base64!!!"}`, `{"fixed":"AQID"}`} {
 		var std byteSliceDocStd
 		if json.Unmarshal([]byte(in), &std) == nil {
@@ -942,9 +833,8 @@ func TestByteSliceStdlibParity(t *testing.T) {
 	}
 }
 
-// TestLaxFixedArrays locks the batched routing for lax [N]scalar fields: valid
-// arrays decode exactly as non-lax ones (leading fill, short leaves zeros,
-// surplus skipped), and a mistyped value is skipped leaving the zero array.
+// TestLaxFixedArrays checks that valid arrays fill from the front, leave zeros when
+// short and skip any surplus, and that a mistyped value leaves the array zero.
 func TestLaxFixedArrays(t *testing.T) {
 	var l LaxArrays
 	if err := l.UnmarshalJSON([]byte(`{"f":[1.5,2.5],"i":[-3,4,99],"u":[7]}`)); err != nil {
@@ -953,8 +843,6 @@ func TestLaxFixedArrays(t *testing.T) {
 	if l.F != [3]float64{1.5, 2.5, 0} || l.I != [2]int32{-3, 4} || l.U != [4]uint16{7, 0, 0, 0} {
 		t.Fatalf("got %#v", l)
 	}
-	// lax: a mistyped value is skipped, and previously decoded content is
-	// replaced by zeros only where the document writes.
 	var m LaxArrays
 	if err := m.UnmarshalJSON([]byte(`{"f":"nope","i":{"x":1},"u":[9]}`)); err != nil {
 		t.Fatal(err)
@@ -964,16 +852,13 @@ func TestLaxFixedArrays(t *testing.T) {
 	}
 }
 
-// nullDocStd and nullLaxDocStd strip the generated UnmarshalJSON so encoding/json
-// decodes these by reflection. Without the twin, json.Unmarshal would delegate
-// straight back to lightning and the differential would compare the decoder
-// against itself — see TestStdlibTwinsAreReflectionOnly.
+// Methodless twins; see TestStdlibTwinsAreReflectionOnly.
 type nullDocStd NullDoc
 
 type nullLaxDocStd NullLaxDoc
 
-// seedNullDoc returns a NullDoc with every field set to something distinguishable
-// from its zero value, so a null that wrongly overwrites a field is visible.
+// seedNullDoc sets every field to a non-zero value, so that a null overwriting it
+// shows.
 func seedNullDoc() NullDoc {
 	p := 42
 	return NullDoc{
@@ -989,13 +874,9 @@ func seedNullDoc() NullDoc {
 	}
 }
 
-// zeroNullLeaves applies lightning's one deliberate departure from
-// encoding/json's null rule to a stdlib result, so the tests below can say
-// "identical to encoding/json except exactly this" instead of hand-writing an
-// expected struct. An explicit null stores the ZERO value in a scalar,
-// json.Number or time.Time field, where encoding/json leaves it as it was; every
-// other kind agrees (see readInto in main.go for why the parity version was
-// reverted, and the README's divergence list).
+// zeroNullLeaves applies lightning's one departure from encoding/json's null rule to a
+// stdlib result: null zeroes a scalar, json.Number or time.Time instead of leaving it
+// alone. See readInto in main.go for why.
 func zeroNullLeaves(d *NullDoc) {
 	d.Str, d.StrNC, d.Bool = "", "", false
 	d.I, d.I8, d.I64, d.U, d.U16 = 0, 0, 0, 0, 0
@@ -1004,18 +885,9 @@ func zeroNullLeaves(d *NullDoc) {
 	d.Time = time.Time{}
 }
 
-// TestNullFieldsDivergeFromStdlib pins the null rule field by field on a SEEDED
-// target — the only place any of it is observable, since into a fresh target
-// "leave the value alone" and "store the zero value" are the same thing. That is
-// why the difference went unnoticed for so long: every benchmark, and most of
-// this suite, decodes into a freshly declared value.
-//
-// The test is built like TestValidDivergesFromStdlib: the expectation comes from
-// a methodless twin with a NAMED transformation applied, so it asserts two things
-// at once — that the divergence is exactly what it claims to be, and that it
-// reaches no further. A future change that widened it to, say, nested structs, or
-// that quietly closed it, fails here either way. Nothing about this is a fix
-// waiting to happen: it is the recorded trade in readInto.
+// TestNullFieldsDivergeFromStdlib pins the null rule on seeded targets, the only place
+// the divergence shows. The expectation is the stdlib result with zeroNullLeaves
+// applied, so the test fails whether the divergence widens or closes.
 func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	allNull := []byte(`{"str":null,"strNC":null,"bool":null,"i":null,"i8":null,` +
 		`"i64":null,"u":null,"u16":null,"f32":null,"f64":null,"num":null,` +
@@ -1027,8 +899,6 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 		if err := json.Unmarshal(allNull, &std); err != nil {
 			t.Fatalf("stdlib: %v", err)
 		}
-		// Premise check: the stdlib really does keep the scalars. If this fails,
-		// the rule changed and the rest of the test means nothing.
 		if std.Str != "keep" || std.I != 1 || std.Time.IsZero() || std.Nested.Count != 11 || std.Arr != [3]int{1, 2, 3} {
 			t.Fatalf("stdlib premise changed: %+v", std)
 		}
@@ -1041,8 +911,7 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 		if !reflect.DeepEqual(want, l) {
 			t.Errorf("null into a seeded target is not stdlib-with-zeroed-leaves:\n want      %+v\n lightning %+v", want, l)
 		}
-		// Spelled out as well as derived, so the divergence is legible here and
-		// not only in the helper: the leaves go to zero, the composites do not.
+		// Spelled out so that the divergence is legible here.
 		if l.Str != "" || l.I != 0 || !l.Time.IsZero() || l.Num != "" {
 			t.Errorf("a null leaf should store the zero value: %+v", l)
 		}
@@ -1052,9 +921,6 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	})
 
 	t.Run("fresh", func(t *testing.T) {
-		// The already-correct case, kept as a regression guard: a null into a
-		// fresh target must still produce the zero value, and nil rather than
-		// empty for the reference kinds.
 		var std nullDocStd
 		if err := json.Unmarshal(allNull, &std); err != nil {
 			t.Fatalf("stdlib: %v", err)
@@ -1069,10 +935,6 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	})
 
 	t.Run("reuse", func(t *testing.T) {
-		// The shape a real caller hits, and the one the divergence actually costs
-		// something: decode a full document, then one whose fields are null. The
-		// second decode nils the reference kinds like the stdlib, but clears the
-		// first document's scalars where the stdlib would have kept them.
 		full := []byte(`{"str":"one","strNC":"oneNC","bool":true,"i":10,"i8":11,` +
 			`"i64":12,"u":13,"u16":14,"f32":1.5,"f64":2.5,"num":3.5,"numNC":4.5,` +
 			`"time":"2021-03-04T05:06:07Z","nested":{"name":"x","count":9},` +
@@ -1102,11 +964,8 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	})
 
 	t.Run("lax", func(t *testing.T) {
-		// The same rule reached through ",lax", which decodes into a scratch
-		// value and commits it. That commit has to reproduce whatever the field's
-		// plain form does, or json:"i" and json:"i,lax" disagree with each other
-		// on {"i":null} — so a lax leaf zeroes (the divergence) while a lax
-		// nested struct or fixed array is left alone (parity), exactly as above.
+		// A lax field commits a scratch value, and that commit must treat null as the
+		// plain field does.
 		laxNull := []byte(`{"str":null,"i":null,"f64":null,"num":null,"time":null,` +
 			`"nested":null,"arr":null,"sl":null,"m":null,"p":null,"a":null,"r":null}`)
 		p := 42
@@ -1131,8 +990,6 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 			t.Errorf("null into a seeded lax target is not stdlib-with-zeroed-leaves:\n want      %+v\n lightning %+v", want, l)
 		}
 
-		// The property that makes the above worth testing at all: whatever the
-		// rule is, the two spellings of the same field agree on it.
 		var plain NullDoc
 		plain.Str, plain.I, plain.F64 = "keep", 1, 2.5
 		plain.Nested, plain.Arr = Nested{Name: "n", Count: 11}, [3]int{1, 2, 3}
@@ -1146,10 +1003,8 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	})
 
 	t.Run("elements", func(t *testing.T) {
-		// A null *element* of a slice or map decodes into a freshly zeroed slot,
-		// so it must stay zero-filled and nothing about it changes. Included
-		// because it is the property a careless "just skip the assignment" fix
-		// breaks: it would leave a stale element behind on a reused backing.
+		// A null element must be zero-filled, not left holding a stale value from a
+		// reused backing array.
 		in := []byte(`{"sl":[1,null,3],"strs":["a",null],"m":{"a":1,"b":null},"nested":{"name":null,"count":null}}`)
 		var std nullDocStd
 		if err := json.Unmarshal(in, &std); err != nil {
@@ -1169,13 +1024,8 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 			t.Errorf("null map value is not zero: %v", l.M)
 		}
 
-		// The same document over a SEEDED target is deliberately NOT compared
-		// against the stdlib: encoding/json decodes an array element into
-		// whatever the backing array already holds, so its second element keeps
-		// the old 2, while lightning resets each element first. That is the
-		// pre-existing, documented divergence under "Slice, array and map
-		// elements are reset before being decoded" — asserted here so the null
-		// guard cannot quietly change which of the two rules applies.
+		// Over a seeded target the stdlib is no reference: it decodes an element into
+		// whatever the backing array holds, while lightning resets the element first.
 		s := seedNullDoc()
 		if err := s.UnmarshalJSON(in); err != nil {
 			t.Fatalf("lightning: %v", err)
@@ -1183,10 +1033,8 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 		if !reflect.DeepEqual(s.Sl, []int{1, 0, 3}) {
 			t.Errorf("a null element over a seeded slice must reset, got %v", s.Sl)
 		}
-		// The nested struct's own fields ARE reached by the document, so their
-		// nulls follow the leaf rule and clear the seed — where a null for the
-		// struct as a whole would have left it untouched. Both halves asserted,
-		// since the interesting part is that the two differ.
+		// Nulls for the nested struct's own fields clear them; a null for the whole
+		// struct leaves it alone.
 		if s.Nested.Name != "" || s.Nested.Count != 0 {
 			t.Errorf("null leaves inside a seeded nested struct should clear: %+v", s.Nested)
 		}
@@ -1200,8 +1048,7 @@ func TestNullFieldsDivergeFromStdlib(t *testing.T) {
 	})
 }
 
-// pointListStd, scoreMapStd, noCopyListStd and byteBlobStd are the methodless
-// twins for the root types TestNullRootMatchesStdlib compares.
+// Methodless twins; see TestStdlibTwinsAreReflectionOnly.
 type pointListStd PointList
 
 type scoreMapStd ScoreMap
@@ -1210,18 +1057,9 @@ type noCopyListStd NoCopyList
 
 type byteBlobStd ByteBlob
 
-// TestNullRootMatchesStdlib pins the *root* half of the same rule, which the
-// generated UnmarshalJSON decides for itself: it intercepts a null document
-// before calling the root decoder, so the decoder's own null arm — the one that
-// nils a slice or map — never ran. A slice or map root therefore kept its
-// previous contents (PointList{…}.UnmarshalJSON("null") left the element in
-// place) while a *field* of that same named type was nil'd by the very arm the
-// intercept skipped. A struct root is correctly a no-op and must stay one.
-//
-// The pre-existing conformance coverage only decoded null into an already-nil
-// root, which passes either way; the seeded receiver below is what makes the bug
-// visible, and the whole test fails against the unfixed generator except for the
-// struct-root subtest.
+// TestNullRootMatchesStdlib covers a null document, which the generated UnmarshalJSON
+// handles before calling the root decoder. Receivers are seeded because a nil one
+// passes either way.
 func TestNullRootMatchesStdlib(t *testing.T) {
 	null := []byte("null")
 
@@ -1260,8 +1098,6 @@ func TestNullRootMatchesStdlib(t *testing.T) {
 	})
 
 	t.Run("directive_and_byte_roots", func(t *testing.T) {
-		// The //lightning:nocopy roots and the []byte root take the same path, so
-		// they get the same reset.
 		nl := NoCopyList{"a", "b"}
 		nlStd := noCopyListStd(nl)
 		if err := json.Unmarshal(null, &nlStd); err != nil {
@@ -1294,8 +1130,6 @@ func TestNullRootMatchesStdlib(t *testing.T) {
 	})
 
 	t.Run("struct_root_is_a_no_op", func(t *testing.T) {
-		// The other half of the rule, and the reason the reset is not
-		// unconditional: a null document leaves a struct root untouched.
 		n := 7
 		seed := PtrReuse{P: &Nested{Name: "keep", Count: 3}, N: &n}
 		std := ptrReuseStd(seed)
@@ -1315,20 +1149,8 @@ func TestNullRootMatchesStdlib(t *testing.T) {
 	})
 }
 
-// TestLaxRejectsSyntaxErrors is the H3 regression. ",lax" documents that "only
-// type mismatches are tolerated; genuinely malformed JSON (a syntax error in the
-// value) still fails", and it did not: the skip after a failed decode was
-// unstable.SkipValue, a bracket balancer, so every balanced-but-invalid value
-// was dropped silently and the whole decode returned nil — which also punched a
-// hole through the trailing-comma rejection the rest of the decoder enforces,
-// and gave a host-dependent answer on some shapes, since SkipValue picks a SIMD
-// or scalar balancer by CPU feature.
-//
-// Every case is run through StrictKinds too, which pins the premise that the
-// input really is malformed rather than merely mistyped: both must fail. Against
-// the unfixed generator all the balanced rows fail with "lax accepted"; the
-// truncated ones passed even before, since SkipValue could not balance them
-// either.
+// TestLaxRejectsSyntaxErrors checks that lax tolerates type mismatches only.
+// StrictKinds confirms that each input fails without lax too.
 func TestLaxRejectsSyntaxErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1340,8 +1162,7 @@ func TestLaxRejectsSyntaxErrors(t *testing.T) {
 		{"slice_truncated", `{"sl":[1,2`},
 		{"slice_unbalanced", `{"sl":[1,2},"x":9}`},
 		{"slice_bad_keyword", `{"sl":[tru],"x":9}`},
-		// The interesting interaction: a type mismatch is what triggers the
-		// skip, and the skip then has to notice the value is also malformed.
+		// The mismatch triggers the skip, which must then notice the syntax error.
 		{"slice_mismatch_then_garbage", `{"sl":["a"e],"x":9}`},
 		{"slice_mismatch_trailing_comma", `{"sl":["a",],"x":9}`},
 		{"struct_trailing_comma", `{"st":{"name":"a",},"x":9}`},
@@ -1374,12 +1195,8 @@ func TestLaxRejectsSyntaxErrors(t *testing.T) {
 	}
 }
 
-// TestLaxSwallowsTypeMismatches is the other half of the contract, and the
-// reason the H3 fix could not simply propagate every error: a well-formed value
-// of the wrong type — including one whose mismatch is buried inside an otherwise
-// well-formed container, which is what makes lax worth having — must still be
-// skipped, leaving the field at its zero value and the rest of the object
-// decoding normally.
+// TestLaxSwallowsTypeMismatches checks that a well-formed value of the wrong type, even
+// with the mismatch nested inside it, leaves the field zero and decoding continues.
 func TestLaxSwallowsTypeMismatches(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1426,31 +1243,19 @@ func TestLaxSwallowsTypeMismatches(t *testing.T) {
 	}
 }
 
-// The methodless twins for the embedded-Unmarshaler comparison. Stripping the
-// GENERATED UnmarshalJSON is what makes encoding/json decode these by reflection
-// instead of delegating to lightning (the trap AGENTS.md records); the embedded
-// field's own method still promotes to the twin, which is the stdlib behavior
-// under test.
+// Methodless twins; see TestStdlibTwinsAreReflectionOnly. The embedded field's own
+// method still promotes to the twin, which is the stdlib behavior under test.
 type (
 	embedTimeStd   EmbedTime
 	embedRawStd    EmbedRaw
 	embedNumberStd EmbedNumber
 )
 
-// TestEmbeddedUnmarshalerDivergesFromStdlib pins a deliberate departure from the
-// promotion parity the README otherwise claims: when the embedded type carries
-// its own UnmarshalJSON, Go promotes that METHOD to the outer struct, so
-// encoding/json treats the whole struct as a json.Unmarshaler and hands it the
-// entire document — the sibling fields are never decoded. lightning promotes
-// fields only: the embed becomes a named field keyed by its type name and the
-// siblings decode normally.
-//
-// Written in the spirit of TestValidDivergesFromStdlib: neither side is asserted
-// to be right, both are asserted to keep doing what they do, so the disagreement
-// cannot rot into an undocumented one.
+// TestEmbeddedUnmarshalerDivergesFromStdlib pins both sides of a deliberate divergence:
+// an embedded type's UnmarshalJSON takes over the whole struct in encoding/json, while
+// lightning decodes the embed as a named field.
 func TestEmbeddedUnmarshalerDivergesFromStdlib(t *testing.T) {
-	// time.Time: its UnmarshalJSON demands a JSON string, so the stdlib fails the
-	// whole document — a loud divergence.
+	// time.Time's UnmarshalJSON requires a string, so the stdlib fails the document.
 	doc := []byte(`{"Time":"2021-01-02T03:04:05Z","a":7}`)
 	var std embedTimeStd
 	if err := json.Unmarshal(doc, &std); err == nil {
@@ -1461,15 +1266,12 @@ func TestEmbeddedUnmarshalerDivergesFromStdlib(t *testing.T) {
 	if err := v.UnmarshalJSON(doc); err != nil {
 		t.Fatalf("lightning: %v", err)
 	}
-	// v.Equal is the embedded time.Time's promoted method — the same promotion
-	// that makes encoding/json treat the whole struct as a json.Unmarshaler.
 	if v.A != 7 || !v.Equal(time.Date(2021, 1, 2, 3, 4, 5, 0, time.UTC)) {
 		t.Errorf("got %+v, want the embed decoded as a named field and A=7", v)
 	}
 
-	// json.RawMessage: its UnmarshalJSON accepts anything, so the stdlib silently
-	// swallows the whole document into the embedded field and leaves B zero — the
-	// same divergence without an error to notice it by.
+	// json.RawMessage's UnmarshalJSON accepts anything, so the stdlib captures the
+	// whole document in the embed and leaves B zero.
 	rdoc := []byte(`{"RawMessage":{"z":1},"b":8}`)
 	var rstd embedRawStd
 	if err := json.Unmarshal(rdoc, &rstd); err != nil {
@@ -1486,12 +1288,8 @@ func TestEmbeddedUnmarshalerDivergesFromStdlib(t *testing.T) {
 		t.Errorf("got %+v, want RawMessage={\"z\":1} B=8", r)
 	}
 
-	// Control: through Go 1.26 json.Number has no unmarshaler of its own, so
-	// nothing is promoted and the two agree — the divergence is the promoted
-	// method, not the foreign embed. Go 1.27's json/v2-backed encoding/json gives
-	// json.Number an UnmarshalJSONFrom, which promotes exactly like time.Time's
-	// method above; on that toolchain the stdlib hands the whole document to the
-	// embed and the case is a third instance of the divergence instead.
+	// Control: through Go 1.26 json.Number has no unmarshaler to promote, so the two
+	// agree. Go 1.27 gives it one, and the embed diverges like time.Time.
 	ndoc := []byte(`{"Number":12,"c":9}`)
 	var n EmbedNumber
 	if err := n.UnmarshalJSON(ndoc); err != nil {
@@ -1510,12 +1308,8 @@ func TestEmbeddedUnmarshalerDivergesFromStdlib(t *testing.T) {
 	}
 }
 
-// TestUnwrapRejectsTrailingContent locks the unwrap option's "parsed as a fresh
-// input" contract at the end of the body as well as the start: content after the
-// wrapped document's top-level value is ErrInvalidJSON, exactly as it is for the
-// same bytes decoded as a root. Before the check the wrapped decode stopped at
-// the first value and ignored the rest, so `"{\"count\":7} garbage"` decoded
-// happily while the identical root document did not.
+// TestUnwrapRejectsTrailingContent holds a wrapped document to the rule for a root:
+// content after the top-level value is ErrInvalidJSON.
 func TestUnwrapRejectsTrailingContent(t *testing.T) {
 	bad := []string{
 		`{"count":7} trailing garbage`,
@@ -1525,7 +1319,6 @@ func TestUnwrapRejectsTrailingContent(t *testing.T) {
 		`{"count":7} }`,
 	}
 	for _, body := range bad {
-		// The root decode of the same bytes is the reference behavior.
 		var root UnwrapRoot
 		rootErr := root.UnmarshalJSON([]byte(body))
 		if !errors.Is(rootErr, unstable.ErrInvalidJSON) {
@@ -1538,8 +1331,7 @@ func TestUnwrapRejectsTrailingContent(t *testing.T) {
 		}
 	}
 
-	// Trailing (and leading) whitespace is not trailing content — the root
-	// accepts it, so the wrapped body must too, and the whole document decodes.
+	// Surrounding whitespace is not trailing content.
 	for _, body := range []string{`{"count":7}`, "  {\"count\":7}\t\n ", "\n{\"count\":7}"} {
 		var root UnwrapRoot
 		if err := root.UnmarshalJSON([]byte(body)); err != nil {
@@ -1555,8 +1347,7 @@ func TestUnwrapRejectsTrailingContent(t *testing.T) {
 		}
 	}
 
-	// The empty and all-whitespace bodies keep their own rule — no value, no
-	// error, field left zero (TestUnwrapWhitespaceBody covers the pointer form).
+	// An empty or all-whitespace body is no value and no error.
 	for _, body := range []string{``, `   `, "\t\n"} {
 		var u UnwrapTrailing
 		if err := u.UnmarshalJSON([]byte(wrap(body))); err != nil {
@@ -1568,10 +1359,7 @@ func TestUnwrapRejectsTrailingContent(t *testing.T) {
 		}
 	}
 
-	// unwrap + lax: the check must not turn lax into strict. A wrapped value of
-	// the wrong type is still swallowed (field unset, rest of the object
-	// decoded); trailing content is malformed JSON, which lax has never
-	// tolerated, so it still fails.
+	// lax still swallows a wrapped value of the wrong type, but not trailing content.
 	var lax UnwrapTrailing
 	if err := lax.UnmarshalJSON([]byte(wrapKey("l", `[1,2]`))); err != nil {
 		t.Errorf("lax unwrap of a mistyped value: %v, want it swallowed", err)
@@ -1586,12 +1374,10 @@ func TestUnwrapRejectsTrailingContent(t *testing.T) {
 	}
 }
 
-// wrap builds the outer document whose "w" member is body carried as a JSON
-// string, the shape the unwrap option reads.
+// wrap builds a document whose "w" member is body as a JSON string.
 func wrap(body string) string { return wrapKey("w", body) }
 
-// wrapKey is wrap for a chosen member, so the same bodies can be aimed at the
-// plain unwrap field and at the lax one.
+// wrapKey is wrap for a chosen member.
 func wrapKey(key, body string) string {
 	q, err := json.Marshal(body)
 	if err != nil {
@@ -1600,26 +1386,16 @@ func wrapKey(key, body string) string {
 	return `{"` + key + `":` + string(q) + `,"x":9}`
 }
 
-// TestUnknownFieldSkipMatchesSkipValue holds the generated unknown-field skip to
-// unstable.SkipValue byte for byte. The generator no longer emits a SkipValue
-// call there: it reaches SkipString and SkipNumber directly for the two hot
-// value kinds and keeps SkipValue for everything from '[' up (see skipUnknown in
-// main.go). That is a three-way partition of the leading byte, and it is right
-// only if it agrees with SkipValue's own switch on EVERY byte — including the
-// malformed ones, where the two skip paths already diverge from each other in
-// documented ways and this dispatch must not add a fourth.
-//
-// So every case is checked twice: the decode must accept exactly when SkipValue
-// accepts the same value at the same offset, and must resume where SkipValue
-// says the value ends, which is what leaves "str" readable behind it.
+// TestUnknownFieldSkipMatchesSkipValue checks that the generated skip, which dispatches
+// on the leading byte (skipUnknown in main.go), accepts what unstable.SkipValue accepts
+// and resumes at the same offset, for malformed values too.
 func TestUnknownFieldSkipMatchesSkipValue(t *testing.T) {
 	values := []string{
-		// every value kind
 		`"a string"`, `"with \" an escape"`, `""`, `123`, `-1.5e10`, `0`,
 		`{"a":1}`, `{}`, `{"n":{"d":[1,2]}}`, `[1,2,3]`, `[]`, `[[{"k":"v"}]]`,
 		`true`, `false`, `null`,
-		// bytes on and around the '[' boundary the dispatch splits at, and the
-		// shapes SkipValue answers with its default arm
+		// Bytes around the '[' the dispatch splits at, and shapes SkipValue's default
+		// arm takes.
 		`[`, `]`, `{`, `}`, `\`, `^`, `_`, "`", `~`, `x`, `Z`, `@`, `+5`, `.5`,
 		`-`, `e`, `1.2.3`, `tru`, `nul`, `fals`, `"unterminated`,
 	}
@@ -1631,9 +1407,6 @@ func TestUnknownFieldSkipMatchesSkipValue(t *testing.T) {
 
 		var got Doc
 		err := got.UnmarshalJSON(doc)
-		// Whether the whole document decodes is decided by where SkipValue says
-		// the value ends: if it ends at the comma the rest parses, and if
-		// SkipValue errs the decode must err too.
 		if wantErr != nil {
 			if err == nil {
 				t.Errorf("%s: decode accepted a value SkipValue rejected (%v)", v, wantErr)
@@ -1641,9 +1414,8 @@ func TestUnknownFieldSkipMatchesSkipValue(t *testing.T) {
 			continue
 		}
 		if wantEnd != len(doc)-len(`,"str":"after"}`) {
-			// SkipValue consumed a different span than the value's text — the
-			// document is malformed in a way that makes the rest unparseable,
-			// so only agreement on the error matters.
+			// SkipValue consumed a different span, so the rest cannot parse: only the
+			// error matters.
 			if err == nil {
 				t.Errorf("%s: decode accepted, but SkipValue ended at %d not %d",
 					v, wantEnd, len(doc)-len(`,"str":"after"}`))

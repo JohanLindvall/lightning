@@ -6,61 +6,24 @@ import (
 	"strconv"
 )
 
-// pow10exact holds the powers of ten that are exactly representable as a
-// float64 (10^0 .. 10^22). Used by the fast-path float parser.
-//
-// Clinger's two lookups here keep a bounds check each, which the prove pass
-// will not remove: it tracks neither the negation nor the unsigned range test
-// that guards them. Padding the table to a power of two and masking the index
-// does remove them and is NOT worth it — see the rejected list in AGENTS.md,
-// where the 72 bytes of rodata it adds cost `numbers` more than the checks were
-// worth.
+// pow10exact holds the powers of ten that a float64 represents exactly.
 var pow10exact = [...]float64{
 	1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
 	1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 }
 
-// ReadFloat64OrNull reads a JSON number (or null, as 0) at data[i] as a
-// float64, returning the index just past it. One pass both measures the token
-// and converts it: an exact mantissa below 2^53 with a decimal exponent in
-// [-22, 22] with one multiply or divide (Clinger), any other exact mantissa with
-// a 128-bit multiply (Eisel-Lemire, see eiselLemire64). Whatever neither
-// resolves, every rarer token shape, null and the errors are readFloatSlow's.
+// ReadFloat64OrNull reads a JSON number (or null, as 0) at data[i] as a float64,
+// returning the index just past it. The result is the correctly rounded one; a magnitude
+// no float64 can hold is ErrBadNumber. ParseFloat describes the accepted grammar.
 func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
-	// Straight-line fast path for the shape nearly every real-world float has:
-	// an optional '-', 1-7 integer digits, an optional '.' with 1-24 fraction
-	// digits, an optional exponent of 1-5 digits, at most 19 significant digits.
+	// Straight-line fast path: an optional '-', 1-7 integer digits, an optional '.' with
+	// 1-23 fraction digits, an optional exponent of 1-5 digits, at most 19 significant
+	// digits, and 48 readable bytes for the unchecked loads. Anything else goes whole to
+	// readFloatSlow, whose results this path reproduces exactly.
 	//
-	// The integer word is loaded at the token, and the three fraction words at
-	// the offset its digit count gives — ONE data-dependent offset, with the
-	// three loads and then their masks and folds all in parallel. Two other
-	// shapes were measured and lost: loading each word at the offset the
-	// previous word's count produced (a load, mask, count, add, load chain of
-	// ~13 cycles a link: a 17-digit fraction ran 18% slower than the loops
-	// despite fewer instructions), and loading the whole window at fixed
-	// offsets and aligning the fraction with funnel shifts by the integer
-	// count (the 2026-09-02 form) — which keeps the loads independent but
-	// costs six variable shifts, their CL moves and the spills the register
-	// pressure forces, ~20 instructions a token that an ALU-bound core (Zen
-	// 4, IPC 4-5 on these tokens) pays in full for a two-cycle shorter chain:
-	// this form measured canada-shaped tokens -13% instructions and -12%
-	// cycles against it, mesh_pretty's -9%/-7%, float-array's -14%/-11%. The
-	// loop form (readFloatSlow) costs 289 instructions and 23 taken branches
-	// for an 8-byte float on Meteor Lake; this path is the arithmetic alone.
-	//
-	// Each digit run is measured with one SWAR mask (the lowest flagged lane
-	// is exact: borrows and carries only travel upward, and every lane below
-	// the first non-digit is a digit) and folded with one fixed 8-digit fold
-	// after shifting the run into the top lanes, the vacated low lanes reading
-	// as leading zeros. Significance follows readFloatSlow to the digit —
-	// leading fraction zeros do not count against the 19-digit budget when the
-	// integer part is zero — so golang_source's 0.000698…-shaped weights stay
-	// here. Anything unrecognised (a '+', 8+ integer digits, 25+ fraction
-	// digits, more than 19 significant digits, a 6+ digit exponent, a
-	// malformed continuation, or a token within 48 bytes of the end of the
-	// buffer, the window the unchecked loads need) is handed whole to
-	// readFloatSlow, whose results this path reproduces bit for bit —
-	// TestScanFloatFastMatchesSlow pins that over generated tokens.
+	// Each digit run is measured with one SWAR mask, shifted into the top lanes so that
+	// the vacated ones read as leading zeros, and folded with parse8Digits. The fraction
+	// words all load at one data-dependent offset, so that their folds run in parallel.
 	if uint(i)+48 <= uint(len(data)) {
 		const (
 			hi   = swarHi
@@ -80,18 +43,13 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 		if m0i == 0 {
 			return readFloatSlow(data, start) // 8+ integer digits
 		}
-		k := bits.TrailingZeros64(m0i) >> 3 // integer digits, 0..7; the test above proves m0i != 0, so no zero guard
+		k := bits.TrailingZeros64(m0i) >> 3 // integer digits, 0..7
 		if k != 0 {
 			mant := parse8Digits(d0 << (uint(8-k) * 8 & 63))
-			p := k // offset just past the digits consumed so far
+			p := k
 			exp := 0
 			if byte(w0>>(uint(k)*8&63)) == '.' {
-				// The fraction starts at lane k+1: load its three words there
-				// (k <= 7 keeps the last one inside the 48-byte window). This
-				// puts the loads three cycles behind the integer count instead
-				// of the funnel shifts' two, and on an ALU-bound core the ~20
-				// instructions the funnel cost (six shifts, their CL moves and
-				// the spills they forced) are worth more than the cycle.
+				// k <= 7 keeps the last of these loads inside the 48-byte window.
 				q := i + k + 1
 				f0 := load64(data, q)
 				f1 := load64(data, q+8)
@@ -103,7 +61,7 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 				if m0 != 0 { // 1-7 fraction digits, or none
 					kf = bits.TrailingZeros64(m0) >> 3
 					if kf == 0 {
-						return readFloatSlow(data, start) // "1." and "1.x": the slow path decides
+						return readFloatSlow(data, start) // "1." and "1.x"
 					}
 					fv = parse8Digits(fd0 << (uint(8-kf) * 8 & 63))
 				} else {
@@ -114,23 +72,18 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 						kf = 8 + r
 						fv = parse8Digits(fd0)
 						if r != 0 {
-							// (x<<8)<<((7-r)*8) lands r digits in the top lanes; the
-							// r == 0 case above skips a fold of nothing and a
-							// multiply by one on the value chain.
+							// (x<<8)<<((7-r)*8) lands r digits in the top lanes.
 							fv = fv*pow10u64[r] + parse8Digits((fd1<<8)<<(uint(7-r)*8&63))
 						}
 					} else {
 						fd2 := f2 ^ zero
 						m2 := ((fd2 + six) | fd2) & nib
 						if m2 == 0 {
-							return readFloatSlow(data, start) // 25+ fraction digits
+							return readFloatSlow(data, start) // 24+ fraction digits
 						}
 						r := bits.TrailingZeros64(m2) >> 3 // 16-23
 						kf = 16 + r
-						// Reassociated so the three folds and their scalings run in
-						// parallel: two loads and adds instead of a fold-multiply-add-
-						// multiply-add chain, which is the value chain's long pole on a
-						// 17-digit token (see the r == 0 note above).
+						// Written as a sum of products so that the folds run in parallel.
 						if r != 0 {
 							fv = parse8Digits(fd0)*pow10u64[8+r] + parse8Digits(fd1)*pow10u64[r] + parse8Digits((fd2<<8)<<(uint(7-r)*8&63))
 						} else {
@@ -138,12 +91,10 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 						}
 					}
 				}
-				// Significant digits: the integer digits plus the fraction digits,
-				// less the fraction's leading zeros when the integer part is zero
-				// (the slow path skips those without counting them). Only the first
-				// word's zeros are discounted, which can only send a number with 9+
-				// leading zeros to the slow path early, never admit one wrongly; lz
-				// is clamped to the run because a non-digit lane above it can read
+				// As in readFloatSlow, the fraction's leading zeros are not significant
+				// when the integer part is zero. Only the first word's are discounted,
+				// which can send a number to the slow path early but never admit one
+				// wrongly. lz is clamped because a non-digit lane above the run can read
 				// as zero.
 				sig := k + kf
 				if mant == 0 {
@@ -154,23 +105,16 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 					sig -= lz
 				}
 				if sig > 19 {
-					return readFloatSlow(data, start) // past the budget: strconv decides
+					return readFloatSlow(data, start) // strconv decides
 				}
 				mant = mant*pow10u64[kf] + fv // mant != 0 implies kf <= 18 here
 				p = k + 1 + kf
 				exp = -kf
 			}
-			// The byte after the digits, and the seven behind it, in one word
-			// (p <= 32, so the load stays inside the 48-byte window). A digit
-			// cannot follow a measured run, so only a '.', 'e' or 'E' can still
-			// make the token malformed ("1.2.3", "1e2e3"), and those go to the
-			// slow path, which measures and rejects the whole run. An exponent
-			// is folded from this same word: its sign, its digits and the byte
-			// that ends it are all within the eight lanes, reached by register
-			// shifts rather than the three dependent loads (marker, sign, digit
-			// word) that used to sit on the value chain — the exponent feeds
-			// the Eisel-Lemire table lookup, and on a 17-digit token with an
-			// exponent that lookup was what the whole chain waited for.
+			// The byte after the digits and the seven behind it (p <= 31, so inside the
+			// window). The exponent is folded from this word by shifts rather than by
+			// further dependent loads. A '.', 'e' or 'E' after the token makes it
+			// malformed, which the slow path reports.
 			ew := load64(data, i+p)
 			end := i + p
 			switch c := byte(ew); c {
@@ -183,10 +127,8 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 					ew >>= 8
 					q++
 				}
-				// The lanes shifted in above read as zero bytes, which the mask
-				// flags as non-digits, so ke never exceeds the visible lanes;
-				// 1-5 digits is the fast shape (a longer exponent is far outside
-				// the powers-of-ten table anyway), and "1e", "1e+" have none.
+				// The lanes shifted in are zero bytes, which the mask flags as
+				// non-digits, so ke counts only visible digits. "1e" and "1e+" have none.
 				de := ew ^ zero
 				ke := bits.TrailingZeros64(((de+six)|de)&nib) >> 3
 				if uint(ke-1) >= 5 {
@@ -206,8 +148,7 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 				return readFloatSlow(data, start)
 			}
 			if mant>>53 == 0 && uint(exp+22) <= 44 {
-				// Clinger: an exact mantissa and a power of ten that is exact in
-				// a float64, one multiply or divide.
+				// Clinger: both operands are exact, so one operation rounds correctly.
 				f := float64(mant)
 				if exp < 0 {
 					f /= pow10exact[-exp]
@@ -229,20 +170,11 @@ func ReadFloat64OrNull(data []byte, i int) (float64, int, error) {
 	return readFloatSlow(data, i)
 }
 
-// The SWAR digit constants. d = w ^ swarZero turns a digit lane into its value
-// (0x30..0x39 differ from '0' only in the low nibble) and leaves every other
-// byte with a nonzero high nibble or a low nibble above 9, so
-// ((d + swarSix) | d) & swarNib flags exactly the non-digit lanes: adding 6
-// pushes 0x0a..0x0f into the high nibble and a digit reaches at most 0x0f. The
-// XOR is lane-independent, so the mask is exact in every lane; the add can
-// carry only out of a lane at 0xfa or above, which is itself flagged, so the
-// lowest flagged lane and the all-digits verdict are exact regardless. Every
-// constant here is an AArch64 bitmask immediate, which the earlier
-// subtract-and-bias form (0x30 in a SUB, 0x76 in an ADD) was not: those cost a
-// MOVD and three MOVKs each per call, and the compiler also distributed the
-// fold's multiply over the subtraction, materialising a further two-instruction
-// constant on the fraction path. swarOne flags the digit lanes that are not
-// zero.
+// The SWAR digit constants. d = w ^ swarZero turns a digit lane into its value, and ((d +
+// swarSix) | d) & swarNib flags the non-digit lanes. The add can carry only out of a lane
+// that is itself flagged, so the lowest flagged lane and the all-digits verdict are
+// exact. XOR is used rather than subtraction because the constants then encode as AArch64
+// immediates. swarOne flags the digit lanes that are not zero.
 const (
 	swarLo   = ^uint64(0) / 255 // 0x0101...01
 	swarHi   = swarLo << 7      // 0x8080...80
@@ -252,27 +184,23 @@ const (
 	swarOne  = swarLo * 0x7f
 )
 
-// pow10u64 holds 10^0 .. 10^19 as integers, the scale that shifts an integer
-// part past a measured run of fraction digits in ReadFloat64OrNull's fast path. It is
-// indexed by a fraction length of up to 24, but a nonzero integer part is only
-// ever scaled within the 19-digit budget; the entries past 10^19 are reached
-// only with a zero multiplicand and hold zero.
+// pow10u64 holds 10^0 .. 10^19 as integers. ReadFloat64OrNull indexes it by a fraction
+// length that can exceed 19, but only with a zero multiplicand, so the entries past 10^19
+// are zero.
 var pow10u64 = [25]uint64{
 	1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
 }
 
-// parse8Digits folds eight digit lanes (each already reduced by '0', lane 0 the
-// most significant digit) into their value — simdjson's parse_eight_digits_
-// unrolled. Lanes shifted in as zero read as leading '0' digits, which is how
-// ReadFloat64OrNull folds a run shorter than eight with the same three multiplies.
+// parse8Digits folds eight digit values into a number, lane 0 the most significant digit
+// (simdjson's parse_eight_digits_unrolled).
 func parse8Digits(d uint64) uint64 {
 	d = d*10 + d>>8
 	d = (d&0x000000FF000000FF)*(100+(1000000<<32)) + ((d>>16)&0x000000FF000000FF)*(1+(10000<<32))
 	return d >> 32
 }
 
-// readFloatSlow is the general loop form of ReadFloat64OrNull: it handles every
-// token shape and is the oracle the fast path is pinned against.
+// readFloatSlow is the loop form of ReadFloat64OrNull: it handles every token shape and
+// is the oracle the fast path is tested against.
 func readFloatSlow(data []byte, i int) (float64, int, error) {
 	n := len(data)
 	if uint(i) >= uint(n) {
@@ -291,12 +219,9 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 		i++
 	}
 
-	// Accumulate up to 19 significant digits (the most that always fit a uint64)
-	// into mant; count every digit so a longer mantissa is recognized and routed
-	// to strconv rather than silently truncated.
-	// The digit loops test each byte with the unsigned trick d := c-'0'; d > 9,
-	// which is one comparison rather than the two a '0' <= c <= '9' range needs
-	// (a byte below '0' underflows to a large value, so it also fails d > 9).
+	// Accumulate up to 19 significant digits, the most that always fit a uint64, but
+	// count every digit so that a longer mantissa goes to strconv. d > 9 also catches
+	// bytes below '0', which wrap.
 	var mant uint64
 	digits, mdigits := 0, 0
 	for uint(i) < uint(n) {
@@ -314,22 +239,14 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 	exp := 0
 	if uint(i) < uint(n) && data[i] == '.' {
 		i++
-		// Leading fraction zeros (the "000" of 0.000698…) are not significant
-		// digits: they only shift the decimal exponent. Skip them here so they do
-		// not consume the 19-digit mantissa budget — otherwise a value like
-		// 0.0006988752666567719 (16 significant digits, comfortably exact) would be
-		// counted as 20 digits, falsely flagged as overflow, and dropped to strconv
-		// instead of taking the Clinger/Eisel-Lemire fast path. Only when no
-		// significant digit has been seen yet (mant == 0); a zero between nonzero
-		// digits is significant and stays in the loops below.
+		// Leading fraction zeros only shift the exponent, so they must not use up the
+		// 19-digit budget. A zero after a nonzero digit is significant.
 		if mant == 0 {
 			for uint(i) < uint(n) && data[i] == '0' {
 				exp--
 				i++
 			}
 		}
-		// Eight digits at a time while they fit the 19-digit budget; the loop
-		// below takes the rest.
 		for mdigits+8 <= 19 && i+8 <= n {
 			v, ok := foldDigitWord(load64(data, i) ^ swarZero)
 			if !ok {
@@ -355,7 +272,7 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 			digits++
 		}
 	}
-	overflow := digits > mdigits // more digits than the uint64 mantissa holds
+	overflow := digits > mdigits
 	if uint(i) < uint(n) && (data[i] == 'e' || data[i] == 'E') {
 		i++
 		esign := 1
@@ -378,16 +295,15 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 			ed++
 		}
 		if ed == 0 {
-			return 0, i, ErrBadNumber // exponent marker with no digits
+			return 0, i, ErrBadNumber
 		}
 		exp += esign * eval
 	}
 	if digits == 0 {
 		return 0, i, ErrBadNumber
 	}
-	// A well-formed number ends here. A trailing number-continuation byte means a
-	// malformed token such as "1.2.3" or "1e2e3"; consume the rest of the run (as
-	// SkipNumber would) and reject the whole of it.
+	// A trailing number byte means a malformed token such as "1.2.3"; reject the whole
+	// run.
 	if uint(i) < uint(n) {
 		if c := data[i]; c == '.' || c == 'e' || c == 'E' || c-'0' <= 9 {
 			end, _ := SkipNumber(data, i)
@@ -411,9 +327,7 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 			return f, i, nil
 		}
 	}
-	// More than 19 significant digits, an ambiguous rounding, a subnormal or
-	// overflowing result, or an exponent outside the table: strconv decides on
-	// the exact token. unsafeStr avoids copying it; ParseFloat does not retain it.
+	// strconv decides the rest on the exact token. ParseFloat does not retain it.
 	f, err := strconv.ParseFloat(unsafeStr(data[start:i]), 64)
 	if err != nil {
 		return 0, i, ErrBadNumber
@@ -421,21 +335,11 @@ func readFloatSlow(data []byte, i int) (float64, int, error) {
 	return f, i, nil
 }
 
-// eiselLemire64 converts the decimal significand man (an exact integer of at most
-// 19 digits, so it fits a uint64 without truncation) scaled by 10^exp10, with the
-// given sign, to the correctly rounded float64. It returns ok=false for the
-// inputs the algorithm cannot resolve cheaply — a halfway-ambiguous rounding, a
-// subnormal or overflowing result, or an exponent outside the table — in which
-// case the caller falls back to strconv.ParseFloat.
-//
-// This is the Eisel-Lemire algorithm (Daniel Lemire, "Number Parsing at a
-// Gigabyte per Second"), the same fast path strconv.ParseFloat takes internally;
-// running it on the (man, exp10) the scanner already extracted avoids strconv's
-// full re-scan of the digit string, which dominates decoding of numbers that miss
-// the Clinger fast path. When it returns ok the result is bit-for-bit identical
-// to strconv.ParseFloat; the ok=false cases are exactly the ambiguous ones, so
-// correctness never depends on this path. detailedPowersOfTen lives in the
-// generated powers_table.go.
+// eiselLemire64 converts man*10^exp10, with the given sign, to the correctly rounded
+// float64, identical to strconv.ParseFloat's. It returns ok=false for what the algorithm
+// cannot resolve: an ambiguous rounding, a subnormal or overflowing result, or an
+// exponent outside the table. man must be exact, not truncated. See Lemire, "Number
+// Parsing at a Gigabyte per Second".
 func eiselLemire64(man uint64, exp10 int, neg bool) (float64, bool) {
 	if man == 0 {
 		if neg {
@@ -447,19 +351,18 @@ func eiselLemire64(man uint64, exp10 int, neg bool) (float64, bool) {
 		return 0, false
 	}
 
-	// Normalize the significand so its leading bit is set.
 	clz := bits.LeadingZeros64(man)
 	man <<= uint(clz)
 	const float64ExponentBias = 1023
-	// 217706/2^16 approximates log2(10); this estimates the binary exponent.
+	// 217706/2^16 approximates log2(10).
 	retExp2 := uint64(217706*exp10>>16+64+float64ExponentBias) - uint64(clz)
 
-	// By pointer: a copied [2]uint64 is one 16-byte store read back by two 8-byte
-	// loads, which cannot store-forward and stalled once per number.
+	// By pointer: a copied [2]uint64 is stored whole and read back in halves, which
+	// cannot store-forward.
 	pow := &detailedPowersOfTen[exp10-detailedPowersOfTenMinExp10]
 	xHi, xLo := bits.Mul64(man, pow[1])
-	// If the high product is within 1/512 of a halfway point, refine with the low
-	// half of the 128-bit power of ten.
+	// The low nine bits all set may hide a carry from the power's low half; refine with
+	// it.
 	if xHi&0x1FF == 0x1FF && xLo+man < man {
 		yHi, yLo := bits.Mul64(man, pow[0])
 		mergedHi, mergedLo := xHi, xLo+yHi
@@ -467,7 +370,7 @@ func eiselLemire64(man uint64, exp10 int, neg bool) (float64, bool) {
 			mergedHi++
 		}
 		if mergedHi&0x1FF == 0x1FF && mergedLo+1 == 0 && yLo+man < man {
-			return 0, false // still ambiguous; defer to strconv
+			return 0, false // still ambiguous
 		}
 		xHi, xLo = mergedHi, mergedLo
 	}
@@ -489,8 +392,7 @@ func eiselLemire64(man uint64, exp10 int, neg bool) (float64, bool) {
 		retExp2++
 	}
 
-	// Reject subnormal (biased exp <= 0) and overflow (biased exp >= 0x7FF)
-	// results; strconv handles those exactly.
+	// Reject subnormal (biased exponent <= 0) and overflowing (>= 0x7FF) results.
 	if retExp2-1 >= 0x7FF-1 {
 		return 0, false
 	}
@@ -502,21 +404,14 @@ func eiselLemire64(man uint64, exp10 int, neg bool) (float64, bool) {
 	return math.Float64frombits(retBits), true
 }
 
-// ParseFloat parses the number in b as a float64. It takes the same Clinger
-// fast path as the scanner — an exact mantissa with a small decimal exponent is
-// converted with a single multiply or divide — and falls back to
-// strconv.ParseFloat for everything else. b must be exactly one number with no
-// surrounding whitespace; trailing bytes or an empty input yield ErrBadNumber.
+// ParseFloat parses b, which must be exactly one number with no surrounding whitespace,
+// as a float64. Anything else, including null, trailing bytes and empty input, is
+// ErrBadNumber.
 //
-// What it accepts is ReadFloat64OrNull's grammar, which is deliberately a superset of
-// RFC 8259's number: a leading '+' as well as '-' (ParseFloat("+5") is 5, nil),
-// leading zeros ("01"), an empty integer part (".5") and an empty fraction
-// ("1."). That is not laxness for its own sake — it is the accept set of every
-// number reader in this package, so ParseFloat, Valid and a generated decoder
-// agree on which documents are numbers; TestValidDivergesFromStdlib pins the
-// same list from Valid's side. In the other direction it is narrower than the
-// JSON grammar in one place: a magnitude no float64 can represent (1e309) is
-// ErrBadNumber, since there is no value to return.
+// The grammar is that of every number reader in this package and of Valid, a superset of
+// RFC 8259's: a leading '+' ("+5"), leading zeros ("01"), an empty integer part (".5")
+// and an empty fraction ("1.") are accepted. A magnitude that no float64 can represent
+// (1e309) is ErrBadNumber.
 func ParseFloat(b []byte) (float64, error) {
 	f, end, err := ReadFloat64OrNull(b, 0)
 	if err != nil || end != len(b) || b[0] == 'n' {

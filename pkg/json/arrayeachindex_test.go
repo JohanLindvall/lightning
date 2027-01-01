@@ -9,16 +9,13 @@ import (
 	"testing"
 )
 
-// ArrayEachIndex is ArrayEach with a counter, written out rather than
-// shared so ArrayEach's per-element call stays one indirect call — which
-// makes the two walkers two copies of one loop, held to the same spans and
-// the same errors here over hand-picked documents and a generated corpus.
+// ArrayEachIndex is a written-out copy of ArrayEach, which keeps ArrayEach's per-element call
+// a single indirect one. The two must agree on spans and errors.
 func TestArrayEachIndexMatchesArrayEach(t *testing.T) {
 	docs := []string{
 		`[]`, `[1]`, `[1,2,3]`, `[ "a" , {"b": [1,2]} , null , true ]`,
 		`[[[[1]]]]`, `["\"]",", ["]`, `[1.5e10,-0]`, `[{}]`, `[""]`, `[0]`,
 		`{"records":[{"x":"y"},2]}`, `{"a":{"b":[[1,"2"],[3,"4"]]}}`,
-		// Malformed: both must fail the same way at the same point.
 		`[1,]`, `[`, `[1`, `[1,`, `[{"a":1}`, `{"records":5}`, `[1 2]`, `5`,
 	}
 	rnd := rand.New(rand.NewSource(3))
@@ -64,8 +61,6 @@ func TestArrayEachIndexMatchesArrayEach(t *testing.T) {
 	}
 }
 
-// The tuple case the index exists for: a [timestamp, value] pair read by
-// position, no counter in the closure.
 func TestArrayEachIndexReadsATupleByPosition(t *testing.T) {
 	var ts, val []byte
 	err := ArrayEachIndex([]byte(`[1788087600.5,"0.25"]`), func(i int, v []byte) error {
@@ -84,8 +79,7 @@ func TestArrayEachIndexReadsATupleByPosition(t *testing.T) {
 	}
 }
 
-// ErrStop ends a walk with a nil result on every walker, plain and compact,
-// wrapped or not; any other error is still returned as it is.
+// ErrStop, wrapped or not, ends any walk with a nil result; any other error is returned.
 func TestErrStopEndsAWalkWithoutAnError(t *testing.T) {
 	doc := []byte(`{"a":[10,20,30,40],"b":1,"c":2}`)
 	wrapped := fmt.Errorf("found it: %w", ErrStop)
@@ -118,7 +112,6 @@ func TestErrStopEndsAWalkWithoutAnError(t *testing.T) {
 		t.Fatalf("ObjectEachCompact: err %v, calls %d", err, n)
 	}
 
-	// Any other error is a failure, as before.
 	boom := errors.New("boom")
 	if err := ArrayEach(doc, func([]byte) error { return boom }, "a"); !errors.Is(err, boom) {
 		t.Fatalf("a real error must be returned, got %v", err)
@@ -126,7 +119,7 @@ func TestErrStopEndsAWalkWithoutAnError(t *testing.T) {
 	if err := ObjectEach(doc, func(string, []byte) error { return boom }); !errors.Is(err, boom) {
 		t.Fatalf("a real error must be returned, got %v", err)
 	}
-	// And a stop in the last element is indistinguishable from finishing.
+	// Stopping at the last element equals finishing.
 	if err := ArrayEach([]byte(`[1]`), func([]byte) error { return ErrStop }); err != nil {
 		t.Fatalf("stopping on the last element: %v", err)
 	}

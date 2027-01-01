@@ -8,11 +8,8 @@ import (
 	"unsafe"
 )
 
-// TestArenaSliceParity locks the ...Arena readers to their plain counterparts:
-// for every input — well-formed, empty, null, whitespace-ridden, trailing-comma,
-// truncated, malformed — the decoded slice contents, the returned index, the
-// error identity, and the partial progress left in *out on error must be
-// identical. Only the backing's provenance may differ.
+// TestArenaSliceParity holds the ...Arena readers to their plain counterparts: contents,
+// index, error, and the partial progress left in *out on error.
 func TestArenaSliceParity(t *testing.T) {
 	inputs := []string{
 		`[1,2,3]`,
@@ -29,7 +26,7 @@ func TestArenaSliceParity(t *testing.T) {
 		`x`,
 		``,
 	}
-	// A long array crosses the arenaMaxCarve threshold (direct make fallback).
+	// A long array crosses arenaMaxCarve and falls back to make.
 	long := "[0"
 	for i := 1; i < 200; i++ {
 		long += fmt.Sprintf(",%d", i)
@@ -39,8 +36,7 @@ func TestArenaSliceParity(t *testing.T) {
 	for _, in := range inputs {
 		t.Run(in[:min(len(in), 24)], func(t *testing.T) {
 			var pf, af []float64
-			// An arena is typed, so a document mixing element kinds threads one
-			// per kind — which is what the generated decoders declare.
+			// An arena is typed, so each element kind needs its own.
 			af64, ai32, au16 := NewArena[float64](), NewArena[int32](), NewArena[uint16]()
 			pe, perr := DecodeFloat64Slice(&pf, []byte(in), 0)
 			ae, aerr := DecodeFloat64SliceArena(&af, []byte(in), 0, &af64)
@@ -69,12 +65,8 @@ func errIs(a, b error) bool {
 	return (a == nil) == (b == nil) && (a == nil || a.Error() == b.Error())
 }
 
-// TestArenaCarveExclusive locks the arena's central safety property: each carve
-// owns its full capacity exclusively, so appending to one decoded slice — within
-// leftover capacity or beyond it — can never touch a neighbouring slice carved
-// from the same chunk. An exact scalar count also leaves len == cap, so the
-// in-capacity case only arises on a miscount; the append-beyond-cap path (a heap
-// reallocation) is the one exercised on well-formed input.
+// TestArenaCarveExclusive pins that each carve owns its full capacity, so appending to one
+// slice can never touch a neighbour from the same chunk.
 func TestArenaCarveExclusive(t *testing.T) {
 	arena := NewArena[float64]()
 	var slices [][]float64
@@ -89,8 +81,6 @@ func TestArenaCarveExclusive(t *testing.T) {
 		}
 		slices = append(slices, s)
 	}
-	// Grow the first slice far past its capacity; the append must reallocate
-	// (len == cap) and leave every other carve untouched.
 	grown := append(slices[0], make([]float64, 100)...)
 	_ = grown
 	for k, s := range slices {
@@ -100,15 +90,8 @@ func TestArenaCarveExclusive(t *testing.T) {
 	}
 }
 
-// TestArenaCarveAlignmentAndKinds checks that carves of narrow element kinds are
-// correctly aligned for their type and decode correctly when interleaved.
-//
-// The invariant here is weaker than it used to need to be, and that is the point.
-// Carving out of a shared []byte chunk meant every carve had to be rounded up to
-// 8 bytes by hand, because a []uint16 view was a reinterpretation of bytes that
-// happened to be there. An arena is typed now — its chunks are []T — so an
-// element lands at a T-aligned offset by construction, and the alignment to
-// check is T's own, not a blanket 8.
+// TestArenaCarveAlignmentAndKinds checks that interleaved carves of narrow element kinds are
+// aligned for their type and decode correctly.
 func TestArenaCarveAlignmentAndKinds(t *testing.T) {
 	ai32, au16, af := NewArena[int32](), NewArena[uint16](), NewArena[float64]()
 	for k := 0; k < 100; k++ {
@@ -137,10 +120,8 @@ func TestArenaCarveAlignmentAndKinds(t *testing.T) {
 	}
 }
 
-// TestArenaThresholdBypass pins the direct-make fallback: a backing over
-// arenaMaxCarve bytes must not come from a chunk (it would burn most of one and
-// widen the pinning trade-off to large slices). White-box: the arena must record
-// nothing stored for the big decode, since it never reached it.
+// TestArenaThresholdBypass pins that a backing over arenaMaxCarve bytes never comes from a
+// chunk, which it would mostly use up and keep pinned.
 func TestArenaThresholdBypass(t *testing.T) {
 	arena := NewArena[float64]()
 	var small []float64
@@ -162,7 +143,6 @@ func TestArenaThresholdBypass(t *testing.T) {
 	if len(big) != arenaMaxCarve/8+1 || big[len(big)-1] != float64(arenaMaxCarve/8) {
 		t.Fatalf("big slice misdecoded: len %d", len(big))
 	}
-	// And exactly at the threshold it still carves.
 	in = "[0"
 	for i := 1; i < arenaMaxCarve/8; i++ {
 		in += fmt.Sprintf(",%d", i)
@@ -176,10 +156,8 @@ func TestArenaThresholdBypass(t *testing.T) {
 	}
 }
 
-// TestArenaReuseKeepsBacking mirrors TestDecodeFloat64SliceReusesBacking for the
-// arena reader: a second decode into a non-nil slice must reset and reuse the
-// existing (arena-carved) backing without carving again, and must replace, not
-// append.
+// TestArenaReuseKeepsBacking pins that decoding into a non-nil slice replaces its contents in
+// the existing backing, without carving again.
 func TestArenaReuseKeepsBacking(t *testing.T) {
 	arena := NewArena[float64]()
 	var s []float64
@@ -202,9 +180,8 @@ func TestArenaReuseKeepsBacking(t *testing.T) {
 	}
 }
 
-// TestArenaRandomizedParity drives both readers over randomly generated scalar
-// arrays (sizes straddling the carve threshold, nulls sprinkled in) and demands
-// bit-identical results — a cheap fuzz for the carve/count interaction.
+// TestArenaRandomizedParity compares the readers over random arrays either side of the carve
+// threshold.
 func TestArenaRandomizedParity(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	arena := NewArena[float64]()
@@ -234,12 +211,8 @@ func TestArenaRandomizedParity(t *testing.T) {
 	}
 }
 
-// BenchmarkDecodeSmallSlices contrasts the plain and arena batch readers on the
-// workload the arena exists for: a long run of 3-element float64 arrays (the
-// shape of marine_ik's pos/rot/scl keys), decoded into fresh nil slices so every
-// array allocates its backing. The plain/arena delta isolates the per-slice
-// mallocgc cost the arena removes; it is the standing measurement for the
-// //lightning:arena trade-off.
+// BenchmarkDecodeSmallSlices decodes many 3-element arrays into nil slices. The plain/arena
+// delta is the per-slice allocation cost that //lightning:arena removes.
 func BenchmarkDecodeSmallSlices(b *testing.B) {
 	docs := make([][]byte, 512)
 	for i := range docs {

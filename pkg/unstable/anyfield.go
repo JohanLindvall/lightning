@@ -1,11 +1,9 @@
 package unstable
 
-// DecodeAnySlice decodes a JSON array, or null, into a []any field or root of a
-// generated decoder: one decode of the whole array rather than a DecodeValue
-// per element, so the elements share one anyState and a fresh slice is made
-// once. A non-nil *out is replaced in place, keeping its backing array. A fresh
-// slice stays nil for an empty array, as in every generated slice decoder; on
-// an error *out is left empty.
+// DecodeAnySlice decodes a JSON array, or null, into a []any field or root of a generated
+// decoder. A non-nil *out is replaced in place, keeping its backing array; a nil one
+// stays nil for an empty array, as in every generated slice decoder. An error inside the
+// array leaves *out empty.
 func DecodeAnySlice(out *[]any, data []byte, i int) (int, error) {
 	return decodeAnySlice(out, data, i, false)
 }
@@ -28,7 +26,7 @@ func decodeAnySlice(out *[]any, data []byte, i int, compact bool) (int, error) {
 		return i + 2, nil
 	}
 	d := anyStatePool.Get().(*anyState)
-	// Depth 0 leaves the elements on d.vals; see decodeAnyArray.
+	// Depth 0 leaves the elements on d.vals.
 	_, end, err := decodeAnyArray(d, data, i, compact, false, 0)
 	if err == nil {
 		*out = append(*out, d.vals...)
@@ -37,10 +35,9 @@ func decodeAnySlice(out *[]any, data []byte, i int, compact bool) (int, error) {
 	return end, err
 }
 
-// DecodeAnyMap decodes a JSON object, or null, into a map[string]any field or
-// root of a generated decoder, as DecodeAnySlice does an array. Members are
-// added to a non-nil *out, replacing those of the same key, as encoding/json
-// does; on an error *out is unchanged.
+// DecodeAnyMap decodes a JSON object, or null, into a map[string]any field or root of a
+// generated decoder. Members are added to a non-nil *out, replacing those of the same
+// key, as encoding/json does. On an error *out is unchanged.
 func DecodeAnyMap(out *map[string]any, data []byte, i int) (int, error) {
 	return decodeAnyMap(out, data, i, false)
 }
@@ -65,7 +62,7 @@ func decodeAnyMap(out *map[string]any, data []byte, i int, compact bool) (int, e
 		return i + 2, nil
 	}
 	d := anyStatePool.Get().(*anyState)
-	// Depth 0 leaves the members on d.members; see decodeAnyObject.
+	// Depth 0 leaves the members on d.members.
 	_, end, err := decodeAnyObject(d, data, i, compact, false, 0)
 	if err == nil {
 		if *out == nil {

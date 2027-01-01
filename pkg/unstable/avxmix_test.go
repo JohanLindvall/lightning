@@ -8,24 +8,13 @@ import (
 	"testing"
 )
 
-// avxMixViolations scans amd64 assembly source for the SSE/AVX transition
-// penalty: a legacy-SSE instruction — any non-VEX vector instruction on an X
-// register — executed while the upper halves of the vector registers are
-// dirty, i.e. after an instruction that writes a Y or Z register and before
-// the next VZEROUPPER. On Intel cores that costs a microcode assist
-// (assists.sse_avx_mix) per transition; AMD does not penalise it, so a body
-// measured only on Zen 4 passes every benchmark there with the bug in place.
-// countKernel shipped that way — MOVQ R11, X1 after a ymm load, once per
-// presized array — and cost update_center +31% and synthea_fhir +24% on
-// Meteor Lake. A RET or a tail JMP while dirty is the same bug one call
-// later, and is reported too.
+// avxMixViolations scans amd64 assembly for the SSE/AVX transition penalty: a non-VEX
+// instruction on an X register after a write to a Y or Z register and before the next
+// VZEROUPPER, or a RET or tail JMP in that state. Intel cores pay for each transition and AMD
+// ones do not, so benchmarks on AMD never show it.
 //
-// It follows program order, not control flow: a function's first vector code
-// may be SSE (the string scanners' first block, before they switch to AVX2)
-// and SSE after a VZEROUPPER is clean, which program order captures for every
-// body in the tree; a backward jump from YMM code into earlier SSE code would
-// escape it, and none exists. Macros are expanded in place, so an instruction
-// inside CLASSIFY or CONVERT counts where the macro is used.
+// It follows program order with macros expanded in place, so it would miss a backward jump
+// from YMM code into SSE code.
 func avxMixViolations(src string) []string {
 	lines := strings.Split(src, "\n")
 	macros := map[string][]string{}
@@ -67,9 +56,8 @@ func avxMixViolations(src string) []string {
 		}
 		return []string{code}
 	}
-	// Only registers 0-15 carry the state: legacy SSE cannot address 16-31,
-	// so a body confined to them (the VBMI structural scan) needs no
-	// VZEROUPPER, the trick glibc's -evex string functions use.
+	// Only registers 0-15 carry the state, as legacy SSE cannot address 16-31; a body confined
+	// to those needs no VZEROUPPER.
 	yz := regexp.MustCompile(`\b[YZ]([0-9]|1[0-5])\b`)
 	xreg := regexp.MustCompile(`\bX\d+\b`)
 	var bad []string
@@ -91,9 +79,8 @@ func avxMixViolations(src string) []string {
 			case strings.HasPrefix(mn, "V") && yz.MatchString(args):
 				dirty = true
 			case dirty && (mn == "RET" || mn == "JMP" && strings.Contains(args, "(SB)")):
-				// Leaving dirty hands the penalty to the caller, whose first
-				// SSE instruction is often the ABI wrapper's XORPS X15, X15
-				// (or to the tail-called body, which assumes a clean state).
+				// The caller pays: its first SSE instruction is often the ABI wrapper's
+				// XORPS X15, X15.
 				bad = append(bad, fn+": "+code+" with the upper state dirty")
 			case dirty && !strings.HasPrefix(mn, "V") && !strings.HasPrefix(mn, "K") && xreg.MatchString(args):
 				bad = append(bad, fn+": "+code)
@@ -103,7 +90,6 @@ func avxMixViolations(src string) []string {
 	return bad
 }
 
-// stripAsmComment drops a // or /* */ comment from an assembly line.
 func stripAsmComment(l string) string {
 	if i := strings.Index(l, "//"); i >= 0 {
 		l = l[:i]
@@ -114,9 +100,7 @@ func stripAsmComment(l string) string {
 	return l
 }
 
-// TestNoSSEAfterAVX holds every amd64 assembly file to avxMixViolations. It
-// reads the source, so it runs on every host: the only CPUs that feel the bug
-// are Intel's, and they are not what every CI runner or development box is.
+// TestNoSSEAfterAVX reads the source, so it runs on every host.
 func TestNoSSEAfterAVX(t *testing.T) {
 	files, err := filepath.Glob("*_amd64.s")
 	if err != nil || len(files) == 0 {
@@ -133,8 +117,7 @@ func TestNoSSEAfterAVX(t *testing.T) {
 	}
 }
 
-// TestAVXMixCheckFindsTheBug is the check's premise: the countKernel prologue
-// that shipped with the bug, and the shapes the rule must accept.
+// TestAVXMixCheckFindsTheBug checks the scanner on shapes it must reject and accept.
 func TestAVXMixCheckFindsTheBug(t *testing.T) {
 	for _, c := range []struct {
 		src  string

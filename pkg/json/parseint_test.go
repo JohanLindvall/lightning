@@ -9,11 +9,8 @@ import (
 	"testing"
 )
 
-// The integer parsers are held to strconv over a hand-picked corpus and a
-// generated one: every accepted token must parse to the same value, and every
-// token strconv refuses must be refused here — with one documented
-// difference, the leading '+' that ParseUint accepts and strconv.ParseUint
-// does not (ParseFloat and ParseInt both take it, so the family agrees).
+// The integer parsers must agree with strconv, except that ParseUint accepts a leading '+',
+// as ParseInt and ParseFloat do.
 func TestParseIntMatchesStrconv(t *testing.T) {
 	corpus := []string{
 		"0", "1", "-1", "+1", "42", "-42", "007", "-007", "+007", "-0", "+0",
@@ -64,7 +61,7 @@ func TestParseIntMatchesStrconv(t *testing.T) {
 			t.Errorf("ParseInt(%q) = %d, strconv %d", s, gotI, wantI)
 		}
 
-		// strconv.ParseUint takes no '+'; the family here does.
+		// strconv.ParseUint takes no '+'.
 		us := strings.TrimPrefix(s, "+")
 		if us != s && strings.HasPrefix(us, "+") {
 			us = s // "++1": stays refused on both sides
@@ -82,9 +79,6 @@ func TestParseIntMatchesStrconv(t *testing.T) {
 	}
 }
 
-// The edges, spelled out: the two int64 limits parse exactly, one past each
-// is refused, and the uint64 limit parses where the same digits overflow
-// int64 — the cases a wrap in the accumulator would get wrong silently.
 func TestParseIntEdges(t *testing.T) {
 	if v, err := ParseInt([]byte("-9223372036854775808")); err != nil || v != math.MinInt64 {
 		t.Fatalf("MinInt64: %d, %v", v, err)
@@ -109,8 +103,7 @@ func TestParseIntEdges(t *testing.T) {
 	}
 }
 
-// A token ParseFloat accepts as a whole number is not thereby an integer:
-// ParseInt refuses a fraction and an exponent rather than truncating.
+// ParseInt refuses a fraction or exponent, even one ParseFloat reads as a whole number.
 func TestParseIntIsNotParseFloat(t *testing.T) {
 	for _, s := range []string{"1.0", "1e3", "10.", "1E0"} {
 		if f, err := ParseFloat([]byte(s)); err != nil || f != math.Trunc(f) {

@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// A null where the container would be is a container with nothing in it:
-// the callback is never called and the walk succeeds — for both walkers, at
-// the root and behind a path, in the plain and the compact forms. This is
-// what unmarshalling null into a map or a slice does, and what a wire format
-// means by `"metric":null` or `"values":null`.
+// A null where the container would be is an empty container, as when unmarshalling null into
+// a map or slice: no callback and no error, for every walker, at the root and behind a path.
 func TestAContainerThatIsNullIsEmpty(t *testing.T) {
 	type walker struct {
 		name string
@@ -66,8 +63,7 @@ func TestAContainerThatIsNullIsEmpty(t *testing.T) {
 	}
 }
 
-// Only the literal null is empty: a misspelling, a truncation, and every
-// other non-container value stay the errors they were.
+// Only the literal null is empty; anything else stays an error.
 func TestOnlyTheLiteralNullIsAnEmptyContainer(t *testing.T) {
 	for _, doc := range []string{`nul`, `nullx`, `nu`, `n`, `NULL`, `"null"`, `0`, `true`, `false`} {
 		if err := ObjectEach([]byte(doc), func(string, []byte) error { return nil }); err == nil {
@@ -86,7 +82,6 @@ func TestOnlyTheLiteralNullIsAnEmptyContainer(t *testing.T) {
 			t.Errorf("ArrayEachIndex(%q): %v, want ErrExpectArray", doc, err)
 		}
 	}
-	// The wrong container is still the wrong container.
 	if err := ArrayEach([]byte(`{}`), func([]byte) error { return nil }); !errors.Is(err, ErrExpectArray) {
 		t.Errorf("ArrayEach({}) = %v, want ErrExpectArray", err)
 	}
@@ -95,9 +90,7 @@ func TestOnlyTheLiteralNullIsAnEmptyContainer(t *testing.T) {
 	}
 }
 
-// A null ELEMENT or MEMBER is a value like any other and is still handed to
-// the callback as the four bytes "null" — the change is only to the container
-// the walk is asked to iterate.
+// A null element or member is still delivered to the callback.
 func TestANullMemberIsStillDelivered(t *testing.T) {
 	var got []string
 	if err := ArrayEach([]byte(`[null, 1, null]`), func(v []byte) error { got = append(got, string(v)); return nil }); err != nil {
@@ -115,10 +108,8 @@ func TestANullMemberIsStillDelivered(t *testing.T) {
 	}
 }
 
-// TestNullContainerWhitespaceIsThePackagesOwn holds isNullToken's boundary set
-// to the rule the rest of the package uses — every byte <= 0x20 is whitespace
-// — so that a document Valid accepts as a null is an empty container here too,
-// whatever whitespace follows it.
+// TestNullContainerWhitespaceIsThePackagesOwn pins that any byte <= 0x20 may follow the null,
+// as in Valid.
 func TestNullContainerWhitespaceIsThePackagesOwn(t *testing.T) {
 	for _, ws := range []string{" ", "\t", "\n", "\r", "\x00", "\x01", "\x1f", "\x20"} {
 		doc := []byte("null" + ws)
@@ -133,7 +124,6 @@ func TestNullContainerWhitespaceIsThePackagesOwn(t *testing.T) {
 			t.Errorf("ArrayEach(%q) = %v, called=%v; want nil, false", doc, err, called)
 		}
 	}
-	// A byte above the whitespace set still makes it a misspelling.
 	for _, doc := range []string{"null!", "nullx", "null~"} {
 		if err := ObjectEach([]byte(doc), func(string, []byte) error { return nil }); err == nil {
 			t.Errorf("ObjectEach(%q) = nil, want an error", doc)

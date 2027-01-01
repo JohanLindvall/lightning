@@ -9,8 +9,7 @@ import (
 	"testing/iotest"
 )
 
-// chunkReader hands out at most n bytes per Read, which is what a socket does
-// and what every boundary in the stream reader has to survive.
+// chunkReader hands out at most n bytes per Read, as a socket does.
 type chunkReader struct {
 	data []byte
 	n    int
@@ -32,9 +31,8 @@ func (c *chunkReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// readerKinds is every awkward shape an io.Reader can take: one byte at a
-// time, fixed chunks either side of the token sizes, half of what was asked
-// for, and a reader that returns its last bytes together with io.EOF.
+// readerKinds covers one byte at a time, chunks either side of the token sizes, short reads,
+// and a last read that returns data together with io.EOF.
 func readerKinds(doc string) map[string]func() io.Reader {
 	return map[string]func() io.Reader{
 		"onebyte": func() io.Reader { return iotest.OneByteReader(strings.NewReader(doc)) },
@@ -51,10 +49,8 @@ func readerKinds(doc string) map[string]func() io.Reader {
 	}
 }
 
-// streamDocs is the corpus: the shapes that make a streaming walk different
-// from an in-memory one — values larger than a chunk, strings holding the
-// structural bytes, escapes at every boundary, whitespace everywhere, and
-// documents that end inside each kind of value.
+// streamDocs has values larger than a chunk, structural bytes inside strings, escapes and
+// whitespace at boundaries, and documents that end inside each kind of value.
 func streamDocs() []string {
 	return []string{
 		`[]`, `[1]`, `[1,2,3]`, `[ 1 , 2 , 3 ]`, "[\n  1,\n  2\n]",
@@ -70,14 +66,14 @@ func streamDocs() []string {
 		`[` + strings.Repeat(`{"k":"`+strings.Repeat("y", 200)+`"},`, 4) + `2]`,
 		`{"big":"` + strings.Repeat("z", 5000) + `","after":7}`,
 		`[1788087600123,1788087600124]`,
-		// Malformed, in each way a walk can fail.
+		// Malformed.
 		`[1,`, `[1,2`, `["a`, `{"a":`, `{"a"`, `{`, `[`, ``, `   `,
 		`[1,]`, `{"a":1,}`, `{"a" 1}`, `[1 2]`, `{"a":1"b":2}`, `nul`, `nullx`,
 		`"astring"`, `12345`, `true`,
 	}
 }
 
-// walkStream runs one streaming walk and records what the callback saw.
+// walkResult is what a walk's callback saw.
 type walkResult struct {
 	keys   []string
 	values []string
@@ -100,9 +96,7 @@ func streamObject(t *testing.T, doc string, mk func() io.Reader, opts []ReaderOp
 	var got walkResult
 	r := NewReader(mk(), opts...)
 	got.err = r.ObjectEach(func(k string, v []byte) error {
-		// Both are windows onto the reader's buffer and are only valid until
-		// this returns; keeping either without a copy is the one mistake the
-		// streaming contract can punish. See TestStreamValueLifetime.
+		// Both alias the reader's buffer and are valid only until this returns.
 		got.keys = append(got.keys, strings.Clone(k))
 		got.values = append(got.values, string(v))
 		return nil
@@ -136,11 +130,9 @@ func sameWalk(a, b walkResult) bool {
 	return errors.Is(a.err, b.err) || errors.Is(b.err, a.err) || (a.err == nil) == (b.err == nil)
 }
 
-// TestStreamMatchesInMemory is the contract: the same document walked from a
-// reader yields the same values, in the same order, with the same error, at
-// every chunk size — including the sizes that cut a token, an escape or a
-// \uXXXX in half. The buffer is deliberately tiny so that every document in
-// the corpus forces refills, compaction and growth.
+// TestStreamMatchesInMemory is the contract: a streamed walk yields the same values and error
+// as the in-memory one at every chunk size. The tiny buffer forces refills, compaction and
+// growth.
 func TestStreamMatchesInMemory(t *testing.T) {
 	for _, doc := range streamDocs() {
 		want := memArray(doc)
@@ -161,8 +153,8 @@ func TestStreamMatchesInMemory(t *testing.T) {
 	}
 }
 
-// TestStreamPathsMatchInMemory does the same through a key path, where the
-// members before the target are streamed past rather than buffered.
+// TestStreamPathsMatchInMemory does the same through a key path, streaming past the members
+// before the target.
 func TestStreamPathsMatchInMemory(t *testing.T) {
 	docs := []struct {
 		doc  string
@@ -194,7 +186,6 @@ func TestStreamPathsMatchInMemory(t *testing.T) {
 	}
 }
 
-// TestStreamGetMatchesInMemory holds the single-value read to Get's answer.
 func TestStreamGetMatchesInMemory(t *testing.T) {
 	docs := []struct {
 		doc  string
@@ -222,9 +213,8 @@ func TestStreamGetMatchesInMemory(t *testing.T) {
 	}
 }
 
-// TestStreamGrowsForOneElementOnly holds the memory bound: the buffer grows to
-// fit the largest single element and no further, and an element past the limit
-// is ErrElementTooLarge rather than an allocation.
+// TestStreamGrowsForOneElementOnly pins the memory bound: the buffer grows to fit the largest
+// element, and one past the limit is ErrElementTooLarge.
 func TestStreamGrowsForOneElementOnly(t *testing.T) {
 	big := `"` + strings.Repeat("x", 200_000) + `"`
 	doc := `[1,` + big + `,2]`
@@ -244,7 +234,6 @@ func TestStreamGrowsForOneElementOnly(t *testing.T) {
 		t.Fatalf("buffer grew to %d bytes for a %d-byte element", len(r.buf), len(big))
 	}
 
-	// Past the limit the walk fails and the buffer stops there.
 	r = NewReader(&chunkReader{data: []byte(doc), n: 1024}, WithBufferSize(1024), WithMaxElement(64<<10))
 	err := r.ArrayEach(func(v []byte) error { return nil })
 	if !errors.Is(err, ErrElementTooLarge) {
@@ -255,8 +244,7 @@ func TestStreamGrowsForOneElementOnly(t *testing.T) {
 	}
 }
 
-// TestStreamSkipsPastLargeSibling is the other half of the bound: a member the
-// path does not want is streamed past, so it costs reads and not buffer.
+// TestStreamSkipsPastLargeSibling pins that a member off the path is never buffered whole.
 func TestStreamSkipsPastLargeSibling(t *testing.T) {
 	doc := `{"skip":[` + strings.Repeat(`{"pad":"`+strings.Repeat("p", 900)+`"},`, 300) +
 		`{"pad":"x"}],"want":[1,2,3]}`
@@ -277,10 +265,8 @@ func TestStreamSkipsPastLargeSibling(t *testing.T) {
 	}
 }
 
-// TestStreamValueLifetime enforces the contract rather than only stating it: a
-// callback that keeps the slice sees the buffer move under it, and one that
-// copies does not. The reader poisons what it hands back on every refill so
-// the failure is loud rather than a stale-but-plausible value.
+// TestStreamValueLifetime checks that a retained slice is overwritten by later refills and a
+// copy is not.
 func TestStreamValueLifetime(t *testing.T) {
 	doc := `[` + strings.Repeat(`"`+strings.Repeat("a", 40)+`",`, 200) + `"end"]`
 	var kept [][]byte
@@ -306,7 +292,7 @@ func TestStreamValueLifetime(t *testing.T) {
 	t.Logf("%d of %d kept slices no longer read as they did inside the callback", changed, len(kept))
 }
 
-// TestStreamErrStop ends a walk early, and the reader stops reading soon after.
+// TestStreamErrStop checks that ErrStop, even wrapped, ends a walk early without an error.
 func TestStreamErrStop(t *testing.T) {
 	doc := `[1,2,3,4,5]`
 	for _, sentinel := range []error{ErrStop, fmt.Errorf("wrapped: %w", ErrStop)} {
@@ -325,7 +311,6 @@ func TestStreamErrStop(t *testing.T) {
 			t.Fatalf("walked %d elements after ErrStop, want 2", n)
 		}
 	}
-	// Any other error is returned as it is.
 	boom := errors.New("boom")
 	r := NewReader(strings.NewReader(doc))
 	if err := r.ArrayEach(func(v []byte) error { return boom }); !errors.Is(err, boom) {
@@ -333,8 +318,7 @@ func TestStreamErrStop(t *testing.T) {
 	}
 }
 
-// failingReader delivers a prefix and then fails, which is what a dropped
-// connection looks like.
+// failingReader delivers a prefix and then fails, like a dropped connection.
 type failingReader struct {
 	data []byte
 	at   int
@@ -357,8 +341,7 @@ func (f *failingReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// TestStreamReadError returns the underlying failure rather than calling the
-// document truncated, and errors.Is reaches it.
+// TestStreamReadError checks that the underlying error is returned, not ErrTruncated.
 func TestStreamReadError(t *testing.T) {
 	boom := errors.New("connection reset")
 	doc := `[1,2,3,"` + strings.Repeat("x", 100) + `"]`
@@ -377,7 +360,7 @@ func TestStreamReadError(t *testing.T) {
 	}
 }
 
-// TestStreamElements is the iterator form: same values, same early exit.
+// TestStreamElements covers the iterator form.
 func TestStreamElements(t *testing.T) {
 	doc := `{"data":{"result":[{"m":1},{"m":2},{"m":3}]}}`
 	var got []string
@@ -391,8 +374,7 @@ func TestStreamElements(t *testing.T) {
 	if fmt.Sprint(got) != `[{"m":1} {"m":2} {"m":3}]` {
 		t.Fatalf("got %v", got)
 	}
-	// break ends the walk cleanly, and the error is delivered once when the
-	// document is malformed.
+	// break ends the walk cleanly; a malformed document yields its error once.
 	r = NewReader(strings.NewReader(`[1,2,3]`))
 	for v := range r.Elements() {
 		_ = v
@@ -410,8 +392,7 @@ func TestStreamElements(t *testing.T) {
 	}
 }
 
-// TestStreamNullContainer follows the in-memory rule: a null where a container
-// would be is that container with nothing in it.
+// TestStreamNullContainer pins that null is an empty container, as in memory.
 func TestStreamNullContainer(t *testing.T) {
 	for _, doc := range []string{`null`, ` null `, `{"a":null}`, "null\n", "null\x00"} {
 		keys := []string(nil)
@@ -436,8 +417,7 @@ func TestStreamNullContainer(t *testing.T) {
 	}
 }
 
-// TestStreamBuffered hands the rest of the stream on: what the reader read
-// ahead of the document plus what it has not read is the remainder.
+// TestStreamBuffered checks that Buffered is what was read past the document.
 func TestStreamBuffered(t *testing.T) {
 	src := `[1,2,3]{"next":true}` + strings.Repeat("x", 100)
 	r := NewReader(strings.NewReader(src))
@@ -453,11 +433,8 @@ func TestStreamBuffered(t *testing.T) {
 	}
 }
 
-// TestStreamHugeElementIsLinear is a regression guard for the shape the
-// resumable scanner exists for: a value that arrives one byte at a time must
-// be scanned once, not re-scanned from its first byte after every refill. At
-// 256 KB the quadratic form is ~10^10 byte-steps and this test does not
-// finish; the linear one takes milliseconds.
+// TestStreamHugeElementIsLinear fails by not finishing if a value arriving one byte at a time
+// is rescanned from its start after every refill.
 func TestStreamHugeElementIsLinear(t *testing.T) {
 	doc := `["` + strings.Repeat("q", 256<<10) + `"]`
 	r := NewReader(iotest.OneByteReader(strings.NewReader(doc)), WithBufferSize(512))
@@ -470,8 +447,7 @@ func TestStreamHugeElementIsLinear(t *testing.T) {
 	}
 }
 
-// TestStreamReset reuses one reader — and its buffer — over a sequence of
-// documents, which is what a client making the same query repeatedly does.
+// TestStreamReset reuses one reader and its buffer over several documents.
 func TestStreamReset(t *testing.T) {
 	docs := []string{`[1,2]`, `["a","b","c"]`, `{"k":[7]}`, `[]`}
 	r := NewReader(strings.NewReader(docs[0]), WithBufferSize(8))
@@ -492,8 +468,7 @@ func TestStreamReset(t *testing.T) {
 		if fmt.Sprint(got) != fmt.Sprint(want.values) {
 			t.Fatalf("%q: %v, want %v", doc, got, want.values)
 		}
-		// A walk stops at its container's closer and reads no further: the
-		// trailing '}' of the object form is never asked for.
+		// A walk stops at its container's closer, so the object form's '}' is not consumed.
 		if c := r.Consumed(); c > int64(len(doc)) || c == 0 {
 			t.Fatalf("%q: Consumed = %d, want 0 < n <= %d", doc, c, len(doc))
 		}
@@ -503,9 +478,8 @@ func TestStreamReset(t *testing.T) {
 	}
 }
 
-// randomJSON builds a document of the given depth deterministically, mixing
-// every value kind and the bytes that make a naive scanner wrong (brackets and
-// quotes inside strings, escapes, unicode).
+// randomJSON builds a deterministic document with brackets, quotes and escapes inside its
+// strings.
 func randomJSON(rnd *uint64, depth int) string {
 	next := func(n int) int {
 		*rnd = *rnd*6364136223846793005 + 1442695040888963407
@@ -540,10 +514,8 @@ func randomJSON(rnd *uint64, depth int) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
-// TestStreamRandomDocuments is the volume differential: generated documents,
-// each walked in memory and from a reader at several chunk and buffer sizes,
-// held to the same values and the same error. It is what catches a state that
-// survives a refill wrongly on a shape the hand-written corpus does not have.
+// TestStreamRandomDocuments compares generated documents in memory and streamed, at several
+// chunk and buffer sizes.
 func TestStreamRandomDocuments(t *testing.T) {
 	seed := uint64(1)
 	for i := 0; i < 400; i++ {

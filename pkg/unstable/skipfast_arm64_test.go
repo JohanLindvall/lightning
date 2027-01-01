@@ -4,8 +4,8 @@ package unstable
 
 import "testing"
 
-// TestSkipBlocksVariants differentially tests the NEON whole-loop skip and the
-// Go maskBlock loop against the scalar oracle (see testSkipVariantCorpus).
+// TestSkipBlocksVariants tests the NEON whole-loop skip and the Go maskBlock loop against the
+// scalar oracle.
 func TestSkipBlocksVariants(t *testing.T) {
 	sb := useSkipBlocks
 	defer func() { useSkipBlocks = sb }()
@@ -22,10 +22,7 @@ func TestSkipBlocksVariants(t *testing.T) {
 	}
 }
 
-// BenchmarkSkipBlocksVariant pits the NEON whole-loop form against the Go
-// maskBlock loop on the standard skip shapes — the number that decides whether
-// the arm64 assembly loop pays off (run on real hardware; qemu only checks
-// correctness).
+// BenchmarkSkipBlocksVariant compares the NEON whole-loop skip with the Go maskBlock loop.
 func BenchmarkSkipBlocksVariant(b *testing.B) {
 	sb := useSkipBlocks
 	defer func() { useSkipBlocks = sb }()

@@ -6,24 +6,13 @@ import (
 	"testing"
 )
 
-// TestArrayEachDispatchMatchesSkipValue pins the one-compare number dispatch
-// arrayEach and arrayEachIndex use in place of a SkipValue call. The claim is
-// that uint(c-'-') <= 12 — '-', '.', '/' and the ten digits — selects exactly
-// the leading bytes SkipValue sends to its own number arm, so the walk is
-// unchanged for every input. The check is over EVERY leading byte, because a
-// predicate that is a byte too wide would silently measure a string, a
-// container or a literal with the number scanner.
-//
-// ObjectEach is the reference: it is the same walk over the same values and it
-// still calls SkipValue, so any disagreement is the dispatch.
+// TestArrayEachDispatchMatchesSkipValue pins that the number test arrayEach and
+// arrayEachIndex inline, uint(c)-'-' <= 12, never sends another value kind to the number
+// scanner. ObjectEach inlines the same test, so well-formed tokens are also compared with
+// the expected span.
 func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
-	// Tails that make the leading byte the start of a real token, a malformed
-	// one, and one that runs to the end of the document.
-	// Every value kind, whole and well-formed: if the dispatch ever routed a
-	// string, a container or a literal to the number scanner, these are what
-	// would measure wrong. (A byte-level predicate that is too NARROW is not a
-	// defect — the byte simply takes SkipValue, which routes it to the same
-	// scanner — so what is worth pinning is the too-wide direction.)
+	// Every value kind, well-formed. Only a test that is too wide is a defect; a byte it
+	// misses goes through SkipValue.
 	for _, tok := range []string{
 		`"abc"`, `""`, `"a,b]c}"`, `"with \"escape\" and \\"`, `"[{"`,
 		`{}`, `{"a":1}`, `{"a":[1,{"b":"]"}]}`, `[]`, `[1,2]`, `[[1],[2]]`,
@@ -44,10 +33,8 @@ func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
 
 	tails := []string{"", "1", "x", `"`, "23e4", "0.5", "true", "\x00"}
 	for b := 0x21; b < 256; b++ {
-		// A byte that opens or closes a container, or a comma, would make the
-		// two documents differ in structure rather than in the value under
-		// test; <= 0x20 is whitespace to SkipWS, where an empty element and an
-		// empty member value legitimately differ.
+		// These bytes would change the documents' structure instead of the value, and up to
+		// 0x20 is whitespace, where an empty element and an empty member legitimately differ.
 		if strings.IndexByte(`[]{}",`, byte(b)) >= 0 {
 			continue
 		}
@@ -65,9 +52,7 @@ func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
 				gotObj = append(gotObj, append([]byte(nil), v...))
 				return nil
 			})
-			// The two walkers report different sentinels for a missing
-			// container, but for the value itself they must agree on the span
-			// and on whether it was accepted at all.
+			// The sentinels may differ; the span and acceptance must not.
 			if (errArr == nil) != (errObj == nil) {
 				t.Fatalf("byte %#02x tail %q: ArrayEach err=%v, ObjectEach err=%v", b, tail, errArr, errObj)
 			}
@@ -80,7 +65,6 @@ func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
 						b, tail, i, gotArr[i], gotObj[i])
 				}
 			}
-			// The indexed walker is separate code and must agree too.
 			var gotIdx [][]byte
 			errIdx := ArrayEachIndex([]byte(arr), func(n int, v []byte) error {
 				if n != len(gotIdx) {
@@ -102,9 +86,8 @@ func TestArrayEachDispatchMatchesSkipValue(t *testing.T) {
 	}
 }
 
-// TestArrayEachNumberSpansMatchObjectEach walks arrays of every number shape
-// the scanner measures, including the ones its grammar deliberately over-
-// accepts (1.2.3, +-e.), and holds the spans to ObjectEach's.
+// TestArrayEachNumberSpansMatchObjectEach covers every number shape, including malformed ones
+// the scanner accepts, such as 1.2.3.
 func TestArrayEachNumberSpansMatchObjectEach(t *testing.T) {
 	toks := []string{"0", "-0", "7", "-7", "200", "1788087600", "1788087600123",
 		"9223372036854775807", "18446744073709551615", "1.5", "-65.613617000000029",

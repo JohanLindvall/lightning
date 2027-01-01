@@ -8,40 +8,27 @@ import (
 	"unsafe"
 )
 
-// anyState is what one dynamic decode (DecodeValue and its variants) works
-// with besides the document. Building a tree of `any` is mostly allocation:
-// a box per number, a box and a body per string, a copy per key, and the
-// garbage of every slice and map that grew to its size. The state removes the
-// parts of that which are not the result:
+// anyState is the pooled working memory of one dynamic decode:
 //
-//   - vals and members hold the elements of the containers still open, so a
-//     slice is made at its exact size and a map with its member count, and
-//     neither ever grows;
-//   - keys remembers recent object keys, so the records of an array share one
-//     copy of each key instead of making one per record;
-//   - floats, strs and body are the chunks number boxes, string headers and
-//     short string bodies are carved from, instead of one object each.
+//   - vals and members hold the elements of the containers still open, so a slice is made
+//     at its exact size and a map with its member count;
+//   - keys remembers recent object keys, so the records of an array share one copy of each;
+//   - floats, strs and body are the chunks that number boxes, string headers and short
+//     string bodies are carved from.
 //
-// A carve is exclusive and never reused, exactly like escapeScratch's, so the
-// only observable difference from a fresh allocation is how much memory ONE
-// surviving value keeps alive. The constants below bound that: a number pins
-// its chunk of boxes; a string pins its chunk of headers and, through the
-// other headers there, the bodies they point to — at most anyStrChunk bodies
-// of at most anyMaxCarve bytes, which is why a longer string gets a header
-// and a body of its own. A map, a slice and a key never come from a chunk.
-//
-// The state is pooled: Get hands it out exclusively, for a whole decode, and a
-// decode calls nothing that could re-enter it.
+// A carve is exclusive and never reused, so it differs from a fresh allocation only in
+// how much memory one surviving value keeps alive. The constants below bound that: a
+// number pins its chunk of boxes; a string pins its chunk of headers and, through the
+// other headers there, their bodies, which is why a string over anyMaxCarve gets a header
+// and a body of its own. Maps, slices and keys never come from a chunk.
 type anyState struct {
 	vals    []any
 	members []anyMember
-	// The deepest each stack was when a container closed, so release clears
-	// what the decode wrote and no more.
+	// The deepest each stack was when a container closed: how much release must clear.
 	maxVals, maxMembers int
 
-	// The chunks and how much of each is used. Counts rather than reslices:
-	// storing a pointer back per box costs a write barrier whenever the
-	// collector is marking, which during a large decode is often.
+	// The chunks and how much of each is used. Counts rather than reslices: storing a
+	// pointer per box would cost a write barrier while the collector is marking.
 	floats  *[anyFloatChunk]float64
 	strs    *[anyStrChunk]string
 	body    []byte
@@ -52,8 +39,8 @@ type anyState struct {
 	keys [anyKeySlots]anyKey
 }
 
-// anyKey is a remembered key with its first and last eight bytes (the whole
-// of a shorter one, and 0), which decide equality up to 16 bytes by themselves.
+// anyKey is a remembered key with its first and last eight bytes (the whole of a shorter
+// one, and 0), which decide equality up to 16 bytes by themselves.
 type anyKey struct {
 	head, tail uint64
 	s          string
@@ -70,16 +57,14 @@ const (
 	anyBodyChunk  = 2 << 10 // bytes of string bodies
 	anyMaxCarve   = 128     // a longer string gets its own header and body
 	anyMinRun     = 16      // boxes left for a run to start in
-	anyKeySlots   = 256     // a power of two; see internKey
+	anyKeySlots   = 256     // a power of two, which internKey's shift (64-8) assumes
 	anyMaxKey     = 32      // a longer key is not remembered
 	anyStackKeep  = 1 << 20 // bytes of either stack the pool may hold on to
 )
 
 var anyStatePool = sync.Pool{New: func() any { return new(anyState) }}
 
-// release returns d to the pool, dropping its references to the values it
-// handed out: they belong to the caller, and a pooled state must not keep
-// them alive.
+// release returns d to the pool, dropping its references to the values it handed out.
 func (d *anyState) release() {
 	// A failed decode leaves its open containers on the stacks.
 	d.vals = resetStack(d.vals, max(d.maxVals, len(d.vals)))
@@ -88,8 +73,8 @@ func (d *anyState) release() {
 	anyStatePool.Put(d)
 }
 
-// resetStack empties s, whose first used elements have been written, or drops
-// it if it has grown past what the pool should hold on to.
+// resetStack empties s, whose first used elements have been written, or drops it if it
+// has outgrown anyStackKeep.
 func resetStack[T any](s []T, used int) []T {
 	if uintptr(cap(s))*unsafe.Sizeof(*new(T)) > anyStackKeep {
 		return nil
@@ -98,9 +83,8 @@ func resetStack[T any](s []T, used int) []T {
 	return s[:0]
 }
 
-// eface is the runtime's layout of an `any`: a type word and, for a type that
-// is not itself a pointer, a pointer to the value. Spelling it out is what
-// lets a boxed value live in a chunk; the conversion any(x) always allocates.
+// eface is the runtime's layout of an `any` holding a non-pointer type: a type word and a
+// pointer to the value. It lets a boxed value live in a chunk, where any(x) allocates.
 type eface struct {
 	typ, data unsafe.Pointer
 }
@@ -152,11 +136,9 @@ func (d *anyState) boxString(b []byte, typ unsafe.Pointer) any {
 	return *(*any)(unsafe.Pointer(&eface{typ, unsafe.Pointer(p)}))
 }
 
-// internKey returns data[s:e] as a string of its own, the same one as last
-// time when the key is still in its slot. The records of an array repeat their
-// keys, and so do the documents of a stream — the slots outlive the decode.
-// What they hold is bounded by anyKeySlots*anyMaxKey bytes, and a slot's
-// string is its own allocation, so a key never pins a chunk.
+// internKey returns data[s:e] as a string of its own, shared with earlier uses of the key
+// while it is still in its slot. The slots outlive the decode; they hold at most
+// anyKeySlots*anyMaxKey bytes, each string its own allocation.
 func (d *anyState) internKey(data []byte, s, e int) string {
 	n := e - s
 	if n > anyMaxKey || uint(s+8) > uint(len(data)) {
@@ -188,12 +170,9 @@ func (d *anyState) closeArray(base, depth int) any {
 	return a
 }
 
-// boxArray is any(a) for a fresh copy a of vals, which is not empty. An any
-// holding a slice is a pointer to a header that points to the elements — two
-// objects — so for pairs and triples, which are most of the arrays in the
-// benchmark corpus (coordinates, above all), the two are allocated as one:
-// same lifetime, no chunk, and len == cap, so an append by the caller moves
-// the elements out as it always did.
+// boxArray is any(a) for a fresh copy a of vals, which is not empty. Pairs and triples,
+// the most common arrays, get the slice header and the elements in one allocation. len ==
+// cap, so an append by the caller moves the elements out.
 func boxArray(vals []any) any {
 	var p *[]any
 	switch len(vals) {
@@ -219,11 +198,10 @@ func boxArray(vals []any) any {
 	return *(*any)(unsafe.Pointer(&eface{sliceType, unsafe.Pointer(p)}))
 }
 
-// floatRun reads the run of plain decimal numbers at data[i] with the SIMD
-// kernel the []float64 readers use, converting straight into d's chunk of
-// boxes, and pushes the boxed values. It returns the array's ']' when closed,
-// and otherwise where the scalar loop resumes: i itself if the kernel took
-// nothing, else just past a comma or in the whitespace after it.
+// floatRun reads the run of plain decimal numbers at data[i] with the SIMD kernel,
+// converting straight into d's chunk of boxes, and pushes the boxed values. It returns
+// the array's ']' when closed, and otherwise where the scalar loop resumes: i itself if
+// the kernel took nothing, else just past a comma or in the whitespace after it.
 func (d *anyState) floatRun(data []byte, i int) (p int, closed bool) {
 	p = i
 	for {

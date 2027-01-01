@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// --- SkipValue (and its SkipString/Number/Object/Array helpers) ------------
-
 func TestSkipValue(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -39,8 +37,7 @@ func TestSkipValue(t *testing.T) {
 		{"truncated object", `{"a":1`, 6, ErrTruncated},
 		{"truncated array", `[1,2`, 4, ErrTruncated},
 
-		// Exercise the recursive descent and stray-bracket branches in
-		// skipContainer.
+		// Recursive descent and stray brackets in skipContainer.
 		{"array of arrays", `[[1],[2,[3]]]x`, 13, nil},
 		{"array of objects", `[{"a":1},{"b":2}]x`, 17, nil},
 		{"object of arrays", `{"a":[1,2],"b":[]}x`, 18, nil},
@@ -64,8 +61,6 @@ func TestSkipValue(t *testing.T) {
 		})
 	}
 }
-
-// --- SkipWS ----------------------------------------------------------------
 
 func TestSkipWS(t *testing.T) {
 	tests := []struct {

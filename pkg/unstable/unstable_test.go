@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// --- ExpectNull ------------------------------------------------------------
-
 func TestExpectNull(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -35,8 +33,6 @@ func TestExpectNull(t *testing.T) {
 	}
 }
 
-// --- unsafeStr -------------------------------------------------------------
-
 func TestUnsafeStr(t *testing.T) {
 	if got := unsafeStr(nil); got != "" {
 		t.Errorf("unsafeStr(nil) = %q, want empty", got)
@@ -48,8 +44,6 @@ func TestUnsafeStr(t *testing.T) {
 		t.Errorf("unsafeStr = %q, want hello", got)
 	}
 }
-
-// --- error sentinels are distinct -----------------------------------------
 
 func TestErrorSentinels(t *testing.T) {
 	errs := []error{

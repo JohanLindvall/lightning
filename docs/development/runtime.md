@@ -9,7 +9,7 @@ Contracts and performance constraints for `pkg/unstable`.
 - **`ReadFloat64OrNull` is a straight-line fast path** in front of `readFloatSlow`,
   the loop form that is both fallback and oracle, and also owns null, errors and the
   strconv tier (`TestScanFloatFastMatchesSlow`). Fast shape:
-  optional `-`, 1–7 integer digits, optional `.` + 1–24 fraction digits, a 1–5-digit
+  optional `-`, 1–7 integer digits, optional `.` + 1–23 fraction digits, a 1–5-digit
   exponent, ≤ 19 significant digits, and a 48-byte window in bounds; anything else
   goes whole to the slow path.
   - Each digit run gets one mask — `d := w ^ swarZero`, then

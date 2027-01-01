@@ -5,11 +5,9 @@ import (
 	"testing"
 )
 
-// TestGrowSlice checks the growth helper preserves length and contents, at least
-// doubles capacity, and never damps the way runtime.nextslicecap does past 256
-// elements — the whole reason it exists.
+// TestGrowSlice checks that GrowSlice always at least doubles, unlike append, which damps
+// growth past 256 elements.
 func TestGrowSlice(t *testing.T) {
-	// From nil / empty: a floor of 4, not 0.
 	if got := GrowSlice[int](nil); cap(got) < 4 || len(got) != 0 {
 		t.Errorf("GrowSlice(nil) len=%d cap=%d, want len 0 cap >= 4", len(got), cap(got))
 	}
@@ -17,8 +15,7 @@ func TestGrowSlice(t *testing.T) {
 		t.Errorf("GrowSlice(empty) cap=%d, want >= 4", cap(got))
 	}
 
-	// Contents and length preserved, capacity at least doubled, at sizes either
-	// side of nextslicecap's 256-element damping threshold.
+	// Sizes either side of append's 256-element damping threshold.
 	for _, n := range []int{1, 2, 3, 4, 255, 256, 257, 1024, 5000} {
 		s := make([]int, n)
 		for i := range s {
@@ -36,7 +33,6 @@ func TestGrowSlice(t *testing.T) {
 				t.Fatalf("n=%d: element %d = %d, want %d", n, i, got[i], i*7)
 			}
 		}
-		// The result must be a fresh backing array, not an alias.
 		if n > 0 {
 			got[0] = -1
 			if s[0] == -1 {
@@ -45,18 +41,14 @@ func TestGrowSlice(t *testing.T) {
 		}
 	}
 
-	// A partially filled slice keeps its length, not its capacity, as the length.
 	s := make([]int, 3, 10)
 	if got := GrowSlice(s); len(got) != 3 || cap(got) < 20 {
 		t.Errorf("partial: len=%d cap=%d, want len 3 cap >= 20", len(got), cap(got))
 	}
 }
 
-// TestGrowSliceEst checks the progress-extrapolating variant: length and
-// contents preserved with a fresh backing, capacity at least doubled always
-// (the lower clamp — never worse than GrowSlice), the estimate honored between
-// the clamp bounds, the 8x ceiling for arrays that do not span the rest of the
-// document, and plain doubling on degenerate progress inputs.
+// TestGrowSliceEst checks the extrapolating variant: at least double, at most 8x, the
+// estimate in between, and plain doubling on degenerate progress.
 func TestGrowSliceEst(t *testing.T) {
 	fill := func(n int) []int {
 		s := make([]int, n)
@@ -87,45 +79,32 @@ func TestGrowSliceEst(t *testing.T) {
 		}
 	}
 
-	// Middle of the clamp window: the (padded) estimate itself is used.
-	// 100 elements over bytes 0..250 of a 1000-byte document extrapolate to
-	// 100*1000/250 = 400, padded upper-ish to 400+400/8+1 = 451, inside
-	// [200, 800].
+	// Inside the clamp: 100*1000/250 = 400, padded to 400+400/8+1 = 451.
 	s := fill(100)
 	check("estimate", s, GrowSliceEst(s, 0, 250, 1000), 451)
 
-	// A non-zero start indexes the array's '[', not the document head: the
-	// same shape shifted by 50 bytes must give the same 451.
+	// start is the array's '[', so shifting everything by 50 gives the same answer.
 	check("estimate/offset", s, GrowSliceEst(s, 50, 300, 1050), 451)
 
-	// Below the lower clamp: 100 elements with only 1000-900 bytes left
-	// estimate 100*1000/900 = 111 (125 padded) < 2*cap; the floor keeps flat
-	// doubling.
+	// Lower clamp: 100*1000/900 = 111, 125 padded, below 2*cap.
 	check("clamp-low", s, GrowSliceEst(s, 0, 900, 1000), 200)
 
-	// Above the upper clamp: 10 elements in the first 10 bytes of a 10000-byte
-	// document estimate 10000 elements; the ceiling holds at 8*cap. This is the
-	// nested-slice case — the trailing bytes are not this array's elements.
+	// Upper clamp: an estimate of 10000 is held at 8*cap. In a nested slice the trailing bytes
+	// are not this array's.
 	s10 := fill(10)
 	check("clamp-high", s10, GrowSliceEst(s10, 0, 10, 10000), 80)
 
-	// The github_events shape that motivated the upper-ish pad: 4 of 30 large
-	// records decoded, raw estimate 4*65132/8855 = 29 — one SHORT of the real
-	// 30, which would force a 29 -> 58 doubling at the last element. The pad
-	// lifts it to 33, the 8x ceiling trims to 32, and the array finishes in
-	// this single grow.
+	// Without the pad, 4*65132/8855 = 29 falls one short of the 30 elements this progress came
+	// from and would force another doubling.
 	s4 := fill(4)
 	check("pad-covers-near-miss", s4, GrowSliceEst(s4, 0, 8855, 65132), 32)
 
-	// Degenerate progress falls back to plain doubling: no bytes consumed
-	// (i == start, would divide by zero) and start at/past the document end.
+	// No bytes consumed (division by zero), or start at or past the document's end.
 	check("degenerate/i==start", s10, GrowSliceEst(s10, 5, 5, 10000), 20)
 	check("degenerate/i<start", s10, GrowSliceEst(s10, 50, 40, 10000), 20)
 	check("degenerate/start==end", s10, GrowSliceEst(s10, 100, 200, 100), 20)
 	check("degenerate/start>end", s10, GrowSliceEst(s10, 200, 300, 100), 20)
 
-	// Empty/nil input keeps GrowSlice's floor of 4 (no elements to
-	// extrapolate from).
 	if got := GrowSliceEst[int](nil, 0, 10, 100); cap(got) != 4 || len(got) != 0 {
 		t.Errorf("nil: len=%d cap=%d, want len 0 cap 4", len(got), cap(got))
 	}
@@ -133,8 +112,7 @@ func TestGrowSliceEst(t *testing.T) {
 		t.Errorf("empty: len=%d cap=%d, want len 0 cap 4", len(got), cap(got))
 	}
 
-	// A partially filled slice keeps its length and clamps against its cap:
-	// len 3, cap 10 with a huge estimate lands on 8*cap = 80.
+	// A huge estimate clamps against cap, not len: 8*10 = 80.
 	p := make([]int, 3, 10)
 	for i := range p {
 		p[i] = i * 7
@@ -142,19 +120,14 @@ func TestGrowSliceEst(t *testing.T) {
 	check("partial", p, GrowSliceEst(p, 0, 1, 1000), 80)
 }
 
-// TestArrayEndAt holds the forward container scan to SkipValue over the array
-// it is inside: the walk starts at an element boundary at depth 1, which is
-// where a slice decoder's loop is when it grows, so the answer must be the
-// same index SkipValue reports for the whole array.
+// TestArrayEndAt holds the forward container scan, started at each element boundary, to
+// SkipValue over the whole array.
 func TestArrayEndAt(t *testing.T) { checkArrayEndAt(t) }
 
-// checkArrayEndAt is the body, so the amd64 test that flips useSkipBlocks and
-// fastSkipAvail can drive all three arms of the dispatch on one machine — the
-// live flags only ever exercise whichever the host selects, and the scalar
-// fallback would otherwise never run anywhere the corpus is measured.
+// checkArrayEndAt is the body, shared with the amd64 test that flips useSkipBlocks and
+// fastSkipAvail to cover every dispatch arm.
 func checkArrayEndAt(t *testing.T) {
 	t.Helper()
-	// Each case is an array; the scan starts at each element boundary in turn.
 	arrays := []string{
 		`[]`,
 		`[1,2,3]`,
@@ -173,8 +146,6 @@ func checkArrayEndAt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SkipValue(%q): %v", arr, err)
 			}
-			// Walk every element boundary: just past '[' and just past each
-			// separating comma at depth 1.
 			i := start + 1
 			for {
 				i = SkipWS(doc, i)
@@ -198,9 +169,7 @@ func checkArrayEndAt(t *testing.T) {
 	}
 }
 
-// TestGrowSliceSpan pins the estimate, and TestScanWorth the gate in front of
-// it: an array below any of the three thresholds must not be scanned at all,
-// and one above them must be sized from the span the scan measured.
+// TestScanWorth checks that an array below any of the three thresholds is not scanned.
 func TestScanWorth(t *testing.T) {
 	const sz = 8
 	cases := []struct {
@@ -223,7 +192,6 @@ func TestScanWorth(t *testing.T) {
 }
 
 func TestGrowSliceSpan(t *testing.T) {
-	// 4000 elements of 5 bytes each, and the caller is 600 elements in.
 	doc := []byte(`[` + strings.Repeat(`1234,`, 4000) + `0]`)
 	big := make([]int, 600)
 	for i := range big {
@@ -245,14 +213,12 @@ func TestGrowSliceSpan(t *testing.T) {
 		}
 	}
 
-	// A known end is reused rather than scanned for again.
 	got2, end2 := GrowSliceSpan(big, doc, 0, 1+600*5, len(doc))
 	if end2 != len(doc) || cap(got2) != cap(got) {
 		t.Errorf("cached end: cap=%d end=%d, want cap %d end %d", cap(got2), end2, cap(got), len(doc))
 	}
 
-	// The estimate never shrinks below the 2x floor GrowSlice would have given,
-	// however little of the array is left.
+	// However little of the array is left, the capacity at least doubles.
 	nearlyDone := make([]int, 600)
 	if got, _ := GrowSliceSpan(nearlyDone, doc, 0, len(doc)-6, 0); cap(got) < 1200 {
 		t.Errorf("nearly done: cap=%d, want at least the 1200 doubling gives", cap(got))

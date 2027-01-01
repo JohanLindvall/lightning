@@ -1,15 +1,12 @@
 #include "textflag.h"
 
-// The bit weights {1, 2, ..., 128} of the ADDP-cascade movemask
-// (skipfast_arm64.s), in NORMAL order: lane j lands at bit j, so the first
-// ']' is a count of trailing zeros.
+// The bit weights of the ADDP-cascade movemask (see skipfast_arm64.s), lane j at bit j.
 DATA cntWeights<>+0(SB)/8, $0x8040201008040201
 DATA cntWeights<>+8(SB)/8, $0x8040201008040201
 GLOBL cntWeights<>(SB), RODATA|NOPTR, $16
 
-// CNTMASK folds four compares (0x00/0xFF lanes) of a 64-byte block into the
-// block's 64-bit mask in rd, lane j at bit j: the bit weights, a four-step
-// ADDP cascade, one lane move. Clobbers t0..t3.
+// CNTMASK folds four compares (0x00/0xFF lanes) of a 64-byte block into its 64-bit mask
+// in rd, lane j at bit j. v is t0's bare register name. Clobbers t0..t3.
 #define CNTMASK(t0, t1, t2, t3, v, rd) \
 	VAND  V16.B16, t0, t0 \
 	VAND  V16.B16, t1, t1 \
@@ -21,8 +18,8 @@ GLOBL cntWeights<>(SB), RODATA|NOPTR, $16
 	VADDP t0, t0, t0      \
 	VMOV  v.D[0], rd
 
-// POPCNT counts the set bits of rs into rd through the vector unit (arm64 has
-// no general-register popcount). Clobbers V31.
+// POPCNT counts the set bits of rs into rd; arm64 has no general-register popcount.
+// Clobbers V31.
 #define POPCNT(rs, rd) \
 	FMOVD   rs, F31        \
 	VCNT    V31.B8, V31.B8 \
@@ -31,30 +28,16 @@ GLOBL cntWeights<>(SB), RODATA|NOPTR, $16
 
 // func countKernel(data []byte, i int, c byte, hint bool) (rb, n int)
 //
-// The presize scan, one pass: the first ']' in data[i:] (rb, its offset
-// from i, or -1 with n 0) and the number of c bytes before it — or, with
-// hint, the element count CountArrayScalars wants (the commas plus one
-// clamped to (rb+1)/2, or for a span with no comma 1 or 0 by whether it holds
-// a byte above 0x20). The contract is count_amd64.s's; see there and count.go.
-// It replaces two runtime calls over the same bytes (bytes.IndexByte, then
-// bytes.Count), which on the short coordinate arrays of marine_ik and mesh
-// were mostly call and setup: 13-17% of those decodes once their numbers got
-// cheap.
+// The contract is count_amd64.s's.
 //
-// 64 bytes a step: four ']' compares ORed and reduced with one UMAXP decide
-// whether the ']' is in the block, and the four c compares are subtracted
-// into per-lane byte counters (flushed with UADDLV every 63 steps, before a
-// lane can wrap). Only the block that holds the ']' pays for exact positions:
-// the ADDP cascade makes both of its 64-bit masks, and the count is the c
-// bits below the ']'. The final < 64 bytes are the buffer's LAST 64 with the
-// lanes already walked shifted out of both masks, so a buffer of 64 bytes or
-// more from i has no byte loop at all; a shorter one is walked a byte at a
-// time.
+// 64 bytes a step: the c compares are subtracted into per-lane byte counters, flushed
+// every 63 steps, before a lane can wrap. Only the block that holds the ']' pays for
+// exact masks. The last < 64 bytes are the buffer's last 64, the lanes before the cursor
+// shifted out of both masks; fewer than 64 bytes from i are walked a byte at a time.
 //
-// Registers: R0 the start, R1 the end, R2 the cursor, R3 c, R4 hint, R5 the
-// count, R6 the steps left before a flush, R7-R12 temporaries. V0 the ']'
-// splat, V1 the c splat, V16 the bit weights, V17 the per-lane counters,
-// V2-V15 the block and its compares.
+// Registers: R0 the start, R1 the end, R2 the cursor, R3 c, R4 hint, R5 the count, R6 the
+// steps left before a flush, R7-R12 temporaries. V0 the ']' splat, V1 the c splat, V16
+// the bit weights, V17 the per-lane counters, V2-V15 the block and its compares.
 TEXT ·countKernel(SB), NOSPLIT, $0-56
 	MOVD  data_base+0(FP), R0
 	MOVD  data_len+8(FP), R1
@@ -103,7 +86,7 @@ loop:
 	ADD   $64, R2
 	SUBS  $1, R6
 	BNE   loop
-	VUADDLV V17.B16, V18    // flush the per-lane counters before a lane can wrap
+	VUADDLV V17.B16, V18
 	FMOVD F18, R7
 	ADD   R7, R5
 	VMOVI $0, V17.B16
@@ -111,8 +94,8 @@ loop:
 	B     loop
 
 tail:
-	// Fewer than 64 bytes from the cursor: the buffer's last 64, the lanes
-	// before the cursor shifted out of both masks.
+	// Fewer than 64 bytes from the cursor: the buffer's last 64, the lanes before the
+	// cursor shifted out of both masks.
 	CMP   R1, R2
 	BEQ   notfoundFlush
 	SUB   $64, R1, R9
@@ -134,7 +117,7 @@ tail:
 	B     haveMasks
 
 found:
-	// The ']' is in the block at the cursor: both of its masks exactly.
+	// The ']' is in the block at the cursor.
 	CNTMASK(V6.B16, V7.B16, V8.B16, V9.B16, V6, R10)
 	CNTMASK(V12.B16, V13.B16, V14.B16, V15.B16, V12, R11)
 
@@ -164,10 +147,8 @@ result:
 hint:
 	CBZ   R5, blank
 	ADD   $1, R5            // elements = commas + 1
-	// Clamp to the element count the span can hold: n elements need n-1
-	// commas and a byte each, so rb >= 2n-1 and n <= (rb+1)/2 (see
-	// CountArrayScalars for why the bound matters and never clips an honest
-	// count).
+	// n elements need n-1 commas and a byte each, so n <= (rb+1)/2. The result sizes an
+	// allocation; see CountArrayScalars.
 	ADD   $1, R10, R7
 	LSR   $1, R7, R7
 	CMP   R7, R5
@@ -176,9 +157,7 @@ hint:
 	RET
 
 blank:
-	// No comma before the ']' at start+rb: one element unless every byte is
-	// whitespace. The walk stops at the first byte above 0x20, which in any
-	// one-element array is the element's first byte.
+	// No comma before the ']' at start+rb: one element unless every byte is whitespace.
 	ADD   R0, R10, R7
 
 blankLoop:
@@ -196,7 +175,7 @@ empty:
 	RET
 
 bytes:
-	// Fewer than 64 bytes from i: a byte at a time.
+	// Fewer than 64 bytes from i.
 	CMP   R1, R2
 	BEQ   notfound
 	MOVBU (R2), R7

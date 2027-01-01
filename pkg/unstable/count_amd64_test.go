@@ -2,8 +2,6 @@
 
 package unstable
 
-// countBodies lists the countKernel bodies an amd64 host has: the byte loop
-// always, the AVX2 step with useCountAVX2.
 func countBodies() []countBody {
 	b := []countBody{{"bytes", func() func() {
 		saved := useCountAVX2

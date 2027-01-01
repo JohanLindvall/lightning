@@ -30,6 +30,8 @@ stated otherwise.
 - Keep one authoritative copy of an enumerated contract or dispatch table; link
   to it from other guides. Keep guidance about the current implementation rather
   than experiment logs or historical results.
+- Keep code comments brief, and don't repeat what can be inferred from the code. If
+  something is unclear, write clearer code instead of explaining it in a comment.
 - Generated decoders must compile and be gofmt-clean. Generate conformance code
   with `make generate`; update `example/event_unmarshal.go` if generator output
   changes. Other `*_unmarshal.go` files are ignored.

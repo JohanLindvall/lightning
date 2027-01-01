@@ -69,21 +69,14 @@ var setBenchCases = []struct {
 	in, raw string
 	keys    []string
 }{
-	// Append a fresh top-level member into a populated object (the common inject case).
 	{"append", `{"ClientIP":"1.2.3.4","EdgeResponseStatus":200,"Host":"example.com"}`, `"checkout"`, []string{"Account"}},
-	// Append into an empty object (no leading separator).
 	{"append_empty", `{}`, `"checkout"`, []string{"Account"}},
-	// Replace an existing member's value in place.
 	{"replace", `{"ClientIP":"1.2.3.4","EdgeResponseStatus":200,"Host":"example.com"}`, `500`, []string{"EdgeResponseStatus"}},
-	// Create a deep path under an absent key: the member's nesting streams into out.
 	{"create_nested", `{"ClientIP":"1.2.3.4"}`, `"checkout"`, []string{"Meta", "Origin", "Service"}},
-	// Path continues through a non-object value: replaced by nested objects.
 	{"overwrite_nonobject", `{"ClientIP":"1.2.3.4","Meta":7}`, `"eu"`, []string{"Meta", "Region"}},
 }
 
-// BenchmarkSet measures Set with a reused output buffer. The append cases exercise the
-// member-insertion path, which writes the new member straight into out (no per-call
-// throwaway allocation); with a warm buffer they should report zero allocs/op.
+// BenchmarkSet reuses the output buffer, so it should report zero allocs/op.
 func BenchmarkSet(b *testing.B) {
 	for _, bc := range setBenchCases {
 		b.Run(bc.name, func(b *testing.B) {
@@ -100,14 +93,8 @@ func BenchmarkSet(b *testing.B) {
 	}
 }
 
-// TestSetTruncatedNoPanic walks every prefix of a set of documents through the
-// whole Set family. Every other Set test decodes a well-formed document, so
-// nothing else in the suite reaches the shape that matters here: all three
-// walkers step from a member's colon to its value with a SkipWS that can land
-// at len(in) — `{"a":` is enough — and then hand that index to skipValueOrEnd,
-// whose bounds test is SkipValue's own. Anything that reads in[p] there instead
-// (writing out SkipValue's arms at the call site is the obvious candidate, and
-// was tried) has to make that test itself; without it this panics.
+// TestSetTruncatedNoPanic runs the Set family over every prefix of some documents. After a
+// member's colon (`{"a":`) SkipWS can land at len(in), which the value skip must check.
 func TestSetTruncatedNoPanic(t *testing.T) {
 	docs := []string{
 		`{"a":1,"b":{"c":2},"d":"x","e":[1,2],"f":true}`,

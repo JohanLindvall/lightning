@@ -37,13 +37,8 @@ DATA mbRbrack<>+16(SB)/8, $0x5d5d5d5d5d5d5d5d
 DATA mbRbrack<>+24(SB)/8, $0x5d5d5d5d5d5d5d5d
 GLOBL mbRbrack<>(SB), RODATA|NOPTR, $32
 
-// The same bytes, one byte each, for the whole-loop scans below: they BROADCAST
-// their splats rather than loading a 32-byte one, which on AVX-512 replaces a
-// MOVL of the immediate and a broadcast from the register with one instruction,
-// and on both variants lets the bracket pair be reached by INDEXING this table
-// with isArray instead of branching to a second pair of loads. mbBrackets holds
-// the two opens then the two closes, so one base register serves both: open at
-// (base)(isArray*1), close two bytes on.
+// One-byte forms of the same bytes, which the whole-loop scans broadcast. mbBrackets is
+// indexed by isArray, the closes two bytes after the opens.
 DATA mbBrackets<>+0(SB)/1, $0x7b // '{'
 DATA mbBrackets<>+1(SB)/1, $0x5b // '['
 DATA mbBrackets<>+2(SB)/1, $0x7d // '}'
@@ -56,29 +51,18 @@ GLOBL mbQuoteB<>(SB), RODATA|NOPTR, $1
 DATA mbBslashB<>+0(SB)/1, $0x5c // '\\'
 GLOBL mbBslashB<>(SB), RODATA|NOPTR, $1
 
-// skipBlocks / skipBlocksAVX512 run skipContainerFast's whole 64-byte block
-// loop in assembly (see the Go declarations in skipfast_amd64.go): character
-// classification, the escape / in-string bit math, and the bracket balancing,
-// with the splats loaded once and the carried state (depth, prevEscaped,
-// prevInString) held in registers across blocks — where the maskBlock form paid
-// a call, four result stores/loads, five splat loads and an isArray branch per
-// block. The prefix XOR that turns quote positions into the inside-string mask
-// is a single carryless multiply by all-ones (VPCLMULQDQ) instead of the
-// six-step shift/XOR chain, shortening the loop-carried dependency the Go loop
-// is latency-bound on.
+// skipBlocks and skipBlocksAVX512 run skipContainerFast's 64-byte block loop.
 //
-// Register map (both variants): SI=data base, DX=pos, CX=len-64 (last valid
-// block start), R8=depth, R9=prevEscaped (0/1), R10=prevInString (0/all-ones),
-// DI=evenBits 0x5555..., X7=all-ones CLMUL operand; R11-R14 hold the block's
-// quote/bslash/open/close bitmaps, AX/BX/R15 scratch.
+// Register map (both): SI=data base, DX=pos, CX=len-64 (last valid block start),
+// R8=depth, R9=prevEscaped (0/1), R10=prevInString (0/all-ones), DI=evenBits 0x5555...,
+// X7=all-ones CLMUL operand; R11-R14 hold the block's quote/bslash/open/close bitmaps,
+// AX/BX/R15 scratch.
 //
-// BLOCKTAIL is the shared per-block bit math: the Go loop's escaped -> inStr ->
-// bracket-balance steps, including its fast paths (no backslash pending: skip
-// findEscaped; no unescaped quote: in-string state unchanged; popcount bulk
-// depth update whenever the block cannot cross depth 0). Expanded once per
-// TEXT symbol, so its labels stay function-scoped. Falls through to nextBlock
-// (advance and loop) or exits at foundEnd; blockMath is its entry, which the
-// tail block jumps to once it has built the four bitmaps its own way.
+// BLOCKTAIL is the shared per-block bit math: escaped -> inStr -> bracket balance. It
+// skips the escape chain with no backslash pending and the prefix XOR with no unescaped
+// quote, and updates depth by popcount when the block cannot reach depth 0. It continues
+// at nextBlock or exits at foundEnd. blockMath is its entry for the tail block, which
+// builds its bitmaps differently.
 #define BLOCKTAIL \
 blockMath:                      \
 	MOVQ  R12, AX               \ // escaped: skip the add-carry chain when no
@@ -155,14 +139,12 @@ nextBlock:                      \
 
 // func maskBlock(b []byte, isArray bool) (quote, bslash, open, close uint64)
 //
-// Returns, for the 64 bytes at b[:64], the bitmap of `"`, `\\`, and the
-// container's open/close brackets — `[`/`]` when isArray, else `{`/`}`; bit j set
-// when b[j] is that byte. AVX2; the caller guarantees 64 readable bytes. Each
-// uint64 is the low 32-byte half's 32-bit movemask in bits 0-31 and the high
-// half's in bits 32-63.
+// Returns the bitmaps of '"', '\\' and the container's open and close brackets ('[' and
+// ']' when isArray, else '{' and '}') in b[:64]; bit j is b[j]. The caller guarantees 64
+// readable bytes.
 //
-// CLASS computes one class: compare both 32-byte halves against splat \s, combine
-// the two movemasks into a uint64, and store at frame offset \off.
+// CLASS compares both 32-byte halves against splat s and stores the 64-bit mask at frame
+// offset off. asmdecl does not check FP references hidden in a macro.
 #define CLASS(s, off) \
 	VPCMPEQB  s, Y0, Y2          \
 	VPMOVMSKB Y2, AX             \
@@ -178,7 +160,6 @@ TEXT ·maskBlock(SB), NOSPLIT, $0-64
 	VMOVDQU 32(SI), Y1          // bytes 32-63
 	VMOVDQU mbQuote<>(SB), Y10
 	VMOVDQU mbBslash<>(SB), Y11
-	// Select the container's bracket splats: '['/']' for an array, else '{'/'}'.
 	MOVBLZX isArray+24(FP), AX
 	TESTL   AX, AX
 	JNZ     arrayBrackets
@@ -200,15 +181,8 @@ haveBrackets:
 
 // func skipBlocks(data []byte, pos, depth int, isArray bool) (end, ndepth int, prevEscaped, prevInString uint64)
 //
-// The AVX-512 selection lives HERE rather than in a Go wrapper, for the reason
-// the SVE2 gate gives on arm64 and ·useAVX2 gives in simd_amd64.s: a Go
-// dispatch holding two calls of this signature costs 164 against the inliner's
-// budget of 80, so it stayed a real function — 26 instructions of stack check,
-// 80-byte frame, six argument stores and four result loads, ALL of it around a
-// call that on a small container does one 64-byte block of actual work. Reading
-// the flag here costs the AVX2 path three instructions and a perfectly
-// predicted not-taken branch, and the AVX-512 path a tail JMP into a routine
-// with the identical ABI0 frame.
+// The AVX-512 body is selected here because a Go wrapper with two calls would not inline.
+// Its frame is identical, so the tail jump is legal.
 TEXT ·skipBlocks(SB), NOSPLIT, $0-80
 	MOVBLZX ·useSkipBlocks512(SB), AX
 	TESTL   AX, AX
@@ -233,7 +207,7 @@ blockLoop:
 	JGT     tailBlock
 	VMOVDQU (SI)(DX*1), Y0
 	VMOVDQU 32(SI)(DX*1), Y1
-	// quote bitmap -> R11: compare both halves, fold the two 32-bit movemasks.
+	// quote -> R11
 	VPCMPEQB Y10, Y0, Y2
 	VPMOVMSKB Y2, R11
 	VPCMPEQB Y10, Y1, Y3
@@ -263,14 +237,10 @@ blockLoop:
 	ORQ     AX, R14
 	BLOCKTAIL
 tailBlock:
-	// Fewer than 64 bytes are left from DX. Classify the buffer's LAST 64 —
-	// the caller guarantees it holds that many — and shift every bitmap right
-	// by the lanes before DX, so bit 0 is DX again: the shift drops the bytes
-	// the loop already accounted for and brings in zeros above the end, and a
-	// zero byte is not a quote, a backslash or a bracket. The block math then
-	// runs unchanged, and after it DX+64 is past the end, so the next trip
-	// lands in exhausted. This is the block the Go continuation used to build
-	// through a maskBlock call; see skipContainerBlocks.
+	// Fewer than 64 bytes are left from DX. Classify the buffer's last 64, which the
+	// caller guarantees, and shift the bitmaps right by the lanes before DX so that bit 0
+	// is DX again. The zeros shifted in are inert. After this block DX+64 is past the
+	// end, so the next trip lands in exhausted.
 	LEAQ    64(CX), AX
 	CMPQ    DX, AX
 	JGE     exhausted
@@ -320,11 +290,8 @@ to512:
 
 // func skipBlocksAVX512(data []byte, pos, depth int, isArray bool) (end, ndepth int, prevEscaped, prevInString uint64)
 //
-// The AVX-512 form of the same loop: one 64-byte load, and each class is a
-// VPCMPEQB straight into a k-mask plus a KMOVQ — two instructions per class
-// where AVX2 needs seven. Splats are broadcast from immediates once (AVX512BW's
-// GP-source VPBROADCASTB). Only ZMM0-15 are used, so the closing VZEROUPPER
-// covers all dirtied upper state.
+// skipBlocks with each class compared straight into a mask register. Only Z0-Z15 are
+// used, so VZEROUPPER covers all the dirtied upper state.
 TEXT ·skipBlocksAVX512(SB), NOSPLIT, $0-80
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), CX
@@ -356,11 +323,9 @@ classify:
 	KMOVQ   K4, R14
 	BLOCKTAIL
 tailBlock:
-	// Fewer than 64 bytes are left from DX: a masked load reads exactly them,
-	// zeroing the lanes past the end (a zero byte is inert, and a masked-off
-	// lane cannot fault), so this body needs neither an overlapping block nor
-	// a shift, nor a buffer of any minimum length. After the block DX+64 is
-	// past the end and the next trip lands in exhausted.
+	// Fewer than 64 bytes are left from DX: a masked load reads exactly them. Masked-off
+	// lanes cannot fault and are zeroed, which is inert. After this block DX+64 is past
+	// the end, so the next trip lands in exhausted.
 	LEAQ    64(CX), BX
 	SUBQ    DX, BX              // n = len - DX
 	JLE     exhausted

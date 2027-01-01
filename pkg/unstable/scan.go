@@ -1,51 +1,34 @@
 package unstable
 
-// ValueScanner finds the end of ONE JSON value spread across a sequence of
-// chunks. SkipValue needs the whole value in memory; this is what a caller
-// that reads a document through a bounded buffer uses instead, in two places:
-// to stream past a value it does not want (a sibling member on the way to a
-// key path, which may be far larger than the buffer), and to learn when a
-// value it DOES want has finally arrived complete, without re-scanning it from
-// the start after every refill — a "refill and retry SkipValue from the value's
-// first byte" loop is O(n²) in the number of chunks a value arrives in.
+// ValueScanner finds the end of one JSON value that arrives in chunks, without rescanning
+// it from the start after every refill. SkipValue is its in-memory counterpart.
 //
-// After [ValueScanner.Reset] the semantics are the scalar skip path's, byte for
-// byte: skipContainer's typed bracket balance (a stray closer of the
-// OTHER kind is stepped over, not counted), SkipString's escape handling,
-// skipNumber's accept set of [0-9.eE+-] (it measures a number token, it does
-// not validate one) and the literal arms' exact match against
-// "true"/"false"/"null". The same errors come back: ErrBadNumber for a byte
-// that starts no value, ErrInvalidJSON for a misspelt literal, ErrMaxDepth past
-// MaxDepth, and ErrTruncated for input that ends inside a string or a
-// container. After [ValueScanner.ResetFast] the containers are balanced by the
-// block scan instead, which is what a caller stepping past a value it will
-// never look at wants; that method says what changes.
+// After [ValueScanner.Reset] it behaves as the scalar skip path does: containers balance
+// by bracket kind, a stray closer of the other kind is stepped over, a number is any run
+// of [0-9.eE+-], and literals must match exactly. It returns ErrBadNumber for a byte that
+// starts no value, ErrInvalidJSON for a misspelt literal, ErrMaxDepth past MaxDepth, and
+// ErrTruncated for input that ends inside a string or container. [ValueScanner.ResetFast]
+// changes how containers are balanced.
 //
-// It is NOT the same code as SkipValue and does not always agree with it on
-// MALFORMED input — SkipValue may take the SIMD in-string-mask path, whose
-// divergences skipfast.go enumerates. On well-formed input the two agree on
-// every value, which TestValueScannerMatchesSkipValue pins across every chunk
-// split of every value in the corpus.
+// It agrees with SkipValue on every well-formed value. On malformed input it may not,
+// because SkipValue may take the block scan; skipfast.go lists the differences.
 type ValueScanner struct {
 	state    uint8
 	depth    int
 	inString bool
 	escaped  bool
-	// fast selects the block-scan container balance; see ResetFast. isArray
-	// is the kind of the container it is balancing, which that scan needs and
-	// the scalar one keeps per level in kinds instead.
+	// fast selects the block scan; see ResetFast. isArray is the kind of container it
+	// balances.
 	fast    bool
 	isArray bool
 	lit     string // the bytes of a literal still to match
-	// kinds[d/64] bit d%64 is set when the container opened at depth d+1 is an
-	// object, clear when it is an array — the type stack skipContainer
-	// keeps as its recursion. Never cleared: every bit is written
-	// on the way down before it is read on the way up.
+	// Bit d%64 of kinds[d/64] is set when the container opened at depth d+1 is an object.
+	// Never cleared: push writes every bit before isObject reads it.
 	kinds [MaxDepth/64 + 1]uint64
 }
 
-// The scanner's states. A string INSIDE a container is scanContainer with
-// inString set; scanString is only a value that is itself a string.
+// The scanner's states. scanString is a value that is itself a string; a string inside a
+// container is scanContainer with inString set.
 const (
 	scanValueStart uint8 = iota
 	scanContainer
@@ -55,43 +38,29 @@ const (
 	scanDone
 )
 
-// Reset prepares the scanner for a new value. It does not clear the type
-// stack, which is written before it is read.
+// Reset prepares the scanner for a new value.
 func (s *ValueScanner) Reset() {
 	s.state, s.depth, s.inString, s.escaped, s.lit = scanValueStart, 0, false, false, ""
 	s.fast = false
 }
 
-// ResetFast prepares the scanner for a value that is being STEPPED OVER rather
-// than read, and balances its containers with the in-string-mask block scan
-// (skipfast.go) instead of the structural walk — 0.25 instructions a byte
-// against 3.5, because a 64-byte block of string bodies, numbers and
-// whitespace costs one pass rather than a call per structural byte.
-//
-// That is the scan the in-memory walkers already use for a member they were
-// not asked for, so a caller skipping past values gets the same answer they
-// do; what it costs is the same path's divergences on MALFORMED input, which
-// skipfast.go's header enumerates (an unbalanced bracket of the other kind,
-// nesting past MaxDepth, a stray backslash outside a string). The scan the
-// value's own reader would do is unaffected: this is only for bytes nobody
-// will look at. Where the block scan has no assembly (useSkipBlocks false —
-// an amd64 without AVX2, and the architectures with neither) the scalar
-// balance runs and nothing changes, exactly as SkipValue itself falls back.
+// ResetFast prepares the scanner for a value that is stepped over rather than read,
+// balancing containers with the block scan of skipfast.go. It is faster than after Reset
+// but takes on that scan's divergences on malformed input, which skipfast.go lists. Where
+// the block scan has no assembly it is the same as Reset.
 func (s *ValueScanner) ResetFast() {
 	s.Reset()
 	s.fast = useSkipBlocks
 }
 
-// Feed advances the scan over the next chunk of the document, which must
-// continue immediately after the previous one; the first chunk starts at the
-// value's first byte, with any leading whitespace already skipped. final says
-// no more bytes will follow, which is what lets a number or a literal at the
-// very end of the input be recognised as complete.
+// Feed advances the scan over the next chunk of the document. Chunks must be contiguous,
+// and the first must start at the value's first byte, with leading whitespace already
+// skipped. final says that no more bytes follow, so that a number ending the input is
+// complete.
 //
-// It returns how many bytes of chunk belong to the value, whether the value
-// ended within them (the last byte of the value is then chunk[n-1]), and an
-// error if the value is malformed. When the value has not ended and there is
-// no error, the whole chunk was consumed and the caller should feed more.
+// It returns how many bytes of chunk belong to the value, whether the value ended within
+// them, and an error if the value is malformed. With neither done nor an error, the whole
+// chunk was consumed and the caller should feed more.
 func (s *ValueScanner) Feed(chunk []byte, final bool) (n int, done bool, err error) {
 	i := 0
 	if s.state == scanValueStart {
@@ -118,8 +87,6 @@ func (s *ValueScanner) Feed(chunk []byte, final bool) (n int, done bool, err err
 			s.state, s.lit = scanLiteral, "ull"
 		default:
 			if !isNumberByte(c) {
-				// The byte starts no value at all, which is what SkipValue's
-				// default arm reports through skipNumber's empty run.
 				return 0, false, ErrBadNumber
 			}
 			s.state = scanNumber
@@ -153,9 +120,7 @@ func (s *ValueScanner) Feed(chunk []byte, final bool) (n int, done bool, err err
 			return i, true, nil
 		}
 		if final {
-			// SkipValue reports a literal it cannot complete as invalid
-			// rather than truncated: it tests the four (or five) bytes as a
-			// whole and has no separate "ran out" arm.
+			// As in SkipValue, an incomplete literal is invalid, not truncated.
 			return i, false, ErrInvalidJSON
 		}
 		return i, false, nil
@@ -180,10 +145,8 @@ func (s *ValueScanner) Feed(chunk []byte, final bool) (n int, done bool, err err
 	return i, true, nil // scanDone: the caller fed past the end
 }
 
-// container is the balance loop, the flat form of skipContainer's
-// mutual recursion: indexStructural jumps to the next byte that can change the
-// state, and a closer of the kind the innermost container did NOT open is
-// stepped over exactly as those two do.
+// container is the flat form of skipDepth's recursion. A closer of the kind the innermost
+// container did not open is stepped over.
 func (s *ValueScanner) container(chunk []byte, i int, final bool) (int, bool, error) {
 	for {
 		if s.inString {
@@ -231,32 +194,17 @@ func (s *ValueScanner) container(chunk []byte, i int, final bool) (int, bool, er
 	return i, false, nil
 }
 
-// containerFast is container's block-scan form: skipContainerFast's balance,
-// resumed at each chunk boundary. See ResetFast for what selects it and what
-// it costs.
+// containerFast is skipContainerFast's balance, resumed at each chunk boundary. The block
+// scan starts outside a string with no escape pending, so a chunk that begins inside a
+// string is first walked out of it.
 //
-// The block scan is handed only the depth — it starts each call outside a
-// string with no escape pending, which is all skipContainerFast ever needs
-// because it runs once over a whole value. A chunk that BEGINS inside a string
-// therefore has to be walked out of it first, which stringBody does with the
-// same vectorized scan the scalar path uses; a boundary lands inside a string
-// once in a while and the walk is over by the string's closing quote. The two
-// bits that survive a boundary are the scanner's own inString and escaped,
-// which the block scan's two masks reduce to exactly.
-//
-// The ragged end — fewer than 64 bytes, and whatever is left when the input
-// ends — is skipContainerFast's tail loop written out again rather than
-// shared. That function IS the tail, and nothing else, for every container
-// under 64 bytes, which is every unknown-field skip a generated decoder does;
-// a call there to save fifteen duplicated lines of byte loop would be paid by
-// all of them.
+// The tail loop repeats skipContainerBlocks' deliberately: sharing it would cost every
+// small container skip a call.
 func (s *ValueScanner) containerFast(chunk []byte, i int, final bool) (int, bool, error) {
 	pos := i
 	if s.escaped {
-		// A backslash ended the previous chunk, so this byte is inert. Outside
-		// a string that is meaningless JSON and reachable only on malformed
-		// input, where the block scan's bit math — which cannot tell where the
-		// backslash was — does the same thing.
+		// A backslash ended the previous chunk, so this byte is inert, outside a string
+		// as in the block scan.
 		if pos >= len(chunk) {
 			if final {
 				return pos, false, ErrTruncated
@@ -278,12 +226,9 @@ func (s *ValueScanner) containerFast(chunk []byte, i int, final bool) (int, bool
 		pos = end
 	}
 	if useSkipBlocks && pos+64 <= len(chunk) {
-		// Cut at the last full block: this scan may have to resume in the next
-		// chunk, so it takes the full blocks only and carries their state out,
-		// and the bytes after the cut go through the loop below — a skipBlocks
-		// that also took the tail (see skipBlocksTakesTail) would read it as an
-		// overlapping block whose pending-escape bit is not the carry out of
-		// the chunk's last byte.
+		// Cut at the last full block so that the carried state is exact for the next
+		// byte. A skipBlocks that takes the tail would read it as an overlapping block,
+		// whose carry is not that of the chunk's last byte.
 		full := pos + (len(chunk)-pos)&^63
 		end, d, pe, pis := skipBlocks(chunk[:full], pos, s.depth, s.isArray)
 		if end >= 0 {
@@ -333,12 +278,9 @@ func (s *ValueScanner) containerFast(chunk []byte, i int, final bool) (int, bool
 	return pos, false, nil
 }
 
-// stringBody advances past the body of the string whose opening quote is
-// already consumed, returning the index just past its closing quote and
-// whether it was found within chunk. The escape state carries across chunks:
-// a '\' at the end of one makes the first byte of the next inert, which is
-// what makes a split \uXXXX invisible to the caller (its four hex digits are
-// neither a quote nor a backslash).
+// stringBody advances past the body of a string whose opening quote is already consumed,
+// returning the index just past its closing quote and whether that was within chunk. An
+// escape split between chunks carries over in s.escaped.
 func (s *ValueScanner) stringBody(chunk []byte, i int) (int, bool) {
 	for {
 		if s.escaped {

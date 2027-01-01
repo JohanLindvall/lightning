@@ -1,39 +1,13 @@
 #include "textflag.h"
 
-// No 16-byte index constant is needed for position recovery: scalar RBIT/CLZ on
-// the result mask moved into general registers finds the first nonzero byte.
+// NEON scanners. Each peels its first 16-byte block out of the loop, because most strings
+// end there. Splats are built with VMOVI, which needs neither a load nor a general
+// register.
 //
-// indexQuoteOrBackslashNEON builds its two comparison splats ('"', '\\') per call
-// with VMOVI rather than loading a RODATA table: on amd64 the equivalent constants
-// live in RODATA because building them inline needs VPBROADCASTB (a GP→XMM domain
-// crossing that dominates a single-block call), but VMOVI materializes the splat
-// inside the vector unit from an 8-bit immediate, so the inline form costs one
-// instruction with no load-use latency *and* no domain crossing at all.
-//
-// This replaced a MOVD-immediate + VDUP pair per splat, which was already cheaper
-// than a RODATA VLD1 (~2% on the get benchmark) but still spent two instructions
-// and a GP→SIMD transfer per constant. VMOVI is a strict improvement on both: the
-// splats no longer depend on any general register, so they are ready before the
-// argument loads retire. Verified byte-identical to the VDUP form (see
-// TestIndexFunctionsMatchScalar and the exhaustive oracle tests in simd_test.go).
-//
-// Each scanner also peels its first 16-byte block out of the loop. The scanners
-// are called on `string-body + rest-of-document`, and the overwhelmingly common
-// outcome is a match inside that first block (median JSON string length is 8-16
-// bytes across the corpus), so the peeled copy loads straight from the base
-// pointer with no offset arithmetic, no loop-bound recomputation and no counter
-// update — 20 executed instructions instead of 26 for the dominant case. Only a
-// string that survives 16 clean bytes pays for the loop counters, and the loop
-// itself hoists its bound (len-16) out rather than recomputing `remaining` per
-// iteration.
-//
-// indexStructuralNEON instead classifies its five target bytes with simdjson's
-// shuffle trick — two TBL (NEON's VPSHUFB) lookups into the nibble tables below,
-// structLo[lowNibble] & structHi[highNibble] != 0 — which a single-byte VDUP
-// cannot build, so those tables are kept in RODATA and loaded once per call (the
-// scalar prescan means the NEON loop, hence this load, runs only for long skips).
-// Two bits encode the groups: '"' (lo 0x2 / hi 0x2) and the brackets/braces
-// (lo 0xB|0xD / hi 0x5|0x7). The 0x0f mask isolates the low nibble.
+// indexStructuralNEON classifies with simdjson's shuffle trick: a byte is structural iff
+// structLo[lowNibble] & structHi[highNibble] != 0. Two bits encode the groups, '"' (lo
+// 0x2 / hi 0x2) and the brackets (lo 0xB|0xD / hi 0x5|0x7), so that cross combinations
+// stay non-structural.
 DATA structTablesArm<>+0(SB)/8, $0x0000000000010000  // structLo nibbles 0–7
 DATA structTablesArm<>+8(SB)/8, $0x0000020002000000  // structLo nibbles 8–15
 DATA structTablesArm<>+16(SB)/8, $0x0200020000010000 // structHi nibbles 0–7
@@ -44,17 +18,7 @@ GLOBL structTablesArm<>(SB), RODATA|NOPTR, $48
 
 // func indexQuoteOrBackslashNEON(b []byte, i int) int
 //
-// Returns the index in b of the first '"' or '\\' byte at or after i, or len(b)
-// if neither is present. Scans 16 bytes per iteration with NEON, then a scalar
-// tail.
-//
-// The scan START is an argument rather than something the caller expresses by
-// passing b[i:], because that reslice is not free: Go lowers it to seven
-// instructions (the len and cap subtractions, the negative-length clamp on the
-// base) at every call site, and this scanner is called once per object key and
-// once per string value. Taking the offset costs one more argument word and one
-// address ADD in the peeled block, and returns an ABSOLUTE index, which is what
-// every caller wanted anyway. Measured -20.7% on a key-read-shaped micro.
+// Returns the index in b of the first '"' or '\\' byte at or after i, or len(b).
 TEXT ·indexQuoteOrBackslashNEON(SB), NOSPLIT, $0-40
 	MOVD  b_base+0(FP), R0
 	MOVD  b_len+8(FP), R1
@@ -65,8 +29,6 @@ TEXT ·indexQuoteOrBackslashNEON(SB), NOSPLIT, $0-40
 	CMP   R12, R2
 	BGT   tail                   // fewer than 16 bytes left from i
 
-	// Peeled first block (see the file header): the overwhelmingly common case
-	// returns from here, so it carries no loop bound and no counter update.
 	ADD   R0, R2, R8
 	VLD1  (R8), [V2.B16]
 	VCMEQ V0.B16, V2.B16, V3.B16 // V3 = (chunk == '"')
@@ -136,13 +98,9 @@ tfound:
 
 // func indexEscapeNEON(b []byte) int
 //
-// Returns the index of the first byte JSON string encoding must escape — '"'
-// (0x22), '\\' (0x5c) or a control byte < 0x20 — or len(b) if none. Mirrors
-// indexQuoteOrBackslashNEON (16 bytes/iter, scalar tail) with one extra per-block
-// test for control bytes: VUMIN(chunk, 0x1f) == chunk, true exactly when the lane
-// is <= 0x1f (the NEON form of amd64's PMINUB(v, 0x1f) == v). The three compare
-// splats are built with VMOVI, no RODATA load and no GP→SIMD transfer; the first
-// block is peeled as in indexQuoteOrBackslashNEON (see the file header).
+// Returns the index of the first byte JSON string encoding must escape ('"', '\\' or a
+// control byte < 0x20), or len(b) if none. The structure is indexQuoteOrBackslashNEON's,
+// plus a test for control bytes.
 TEXT ·indexEscapeNEON(SB), NOSPLIT, $0-32
 	MOVD  b_base+0(FP), R0
 	MOVD  b_len+8(FP), R1
@@ -247,11 +205,7 @@ etfound:
 
 // func indexStructuralNEON(b []byte, i int) int
 //
-// Returns the index of the first '{', '}', '[', ']' or '"' byte at or after i,
-// or len(b). The scan start is an argument for indexQuoteOrBackslashNEON's
-// reason — a b[i:] at the call site is a reslice — and so the Go side can hand
-// this any remainder, however short: a buffer of fewer than 16 bytes from i
-// goes straight to the scalar tail.
+// Returns the index of the first '{', '}', '[', ']' or '"' byte at or after i, or len(b).
 TEXT ·indexStructuralNEON(SB), NOSPLIT, $0-40
 	MOVD b_base+0(FP), R0
 	MOVD b_len+8(FP), R1
@@ -337,13 +291,8 @@ stf:
 
 // func indexEscapeNonASCIINEON(b []byte) int
 //
-// indexEscapeNEON's scan with the predicate widened by non-ASCII bytes: returns
-// the index of the first '"' (0x22), '\\' (0x5c), control byte < 0x20 OR byte
-// >= 0x80, or len(b) if none. The widening is VUSHR $7 of the raw chunk (0x01
-// per non-ASCII lane, no splat needed) VORR-ed into the match vector — the
-// RBIT/CLZ recovery finds the first nonzero LANE, and a 0x01 lane's set bit
-// stays inside its lane, so any nonzero marker value recovers the same index as
-// the 0xFF compare lanes. Everything else is byte-for-byte indexEscapeNEON.
+// indexEscapeNEON that also stops at bytes >= 0x80. Their VUSHR $7 marker is 0x01 rather
+// than 0xFF, which recovers the same index: RBIT/CLZ find the first nonzero lane.
 TEXT ·indexEscapeNonASCIINEON(SB), NOSPLIT, $0-32
 	MOVD  b_base+0(FP), R0
 	MOVD  b_len+8(FP), R1
@@ -430,10 +379,8 @@ eutail:
 	BGE  eunotfound
 
 eutailloop:
-	// Sign-extending load (MOVB) + one signed compare covers control AND
-	// non-ASCII bytes: as int8, 0x80..0xFF are negative and 0x00..0x1F are
-	// below 0x20, while clean ASCII 0x20..0x7F is not — the same three
-	// compares per byte as indexEscapeNEON's tail.
+	// Sign-extended, 0x80..0xFF are negative, so one signed compare against 0x20 covers
+	// control and non-ASCII bytes.
 	ADD   R0, R2, R8
 	MOVB  (R8), R9
 	CMP   $0x20, R9
@@ -455,126 +402,40 @@ eutfound:
 	RET
 
 // ---------------------------------------------------------------------------
+//
 // SVE2 scanners.
 //
-// The routines above are the NEON baseline, which every arm64 CPU can run. On a
-// core that also implements SVE2 (Neoverse N2/V2, Graviton4, ...) the three hot
-// string scanners take an SVE2 body instead, selected by the useSVE2 flag read
-// at the top of each entry point below. Three properties of SVE make that body
-// strictly shorter than the NEON one — this is instruction removal, which is
-// what the N2 measurements say these scanners are bound by (IPC 3.49 with a
-// 0.057% branch-miss rate: issue-bound, not mispredict-bound):
+// WHILELO predicates cover only the bytes left, and an inactive lane never touches
+// memory, so there is no scalar tail. MATCH compares each byte against all 16 bytes of
+// the same 128-bit segment of its second operand and sets NZCV. BRKB and INCP turn the
+// match into an index.
 //
-//  1. PREDICATION REMOVES THE TAIL. WHILELO builds a predicate covering only the
-//     bytes actually left, and an SVE load never touches memory for an inactive
-//     lane. One loop body therefore handles the short buffer, the full blocks and
-//     the ragged final block alike: the NEON form's `CMP $16` head test, its
-//     scalar byte tail and its separate short-input entry all disappear, along
-//     with the branches that pick between them.
+// The code is vector-length agnostic, so each match set must fill every 128-bit segment;
+// TRN1 of two DUPs and LD1RQB both do.
 //
-//  2. MATCH DOES A WHOLE CHARACTER CLASS IN ONE OP. SVE2's MATCH compares every
-//     byte of the data against ALL SIXTEEN bytes of the corresponding 128-bit
-//     segment of its second operand, so a set of up to 16 target bytes costs one
-//     instruction: two VCMEQ plus a VORR collapse to one MATCH, and for the
-//     structural set simdjson's whole shuffle trick (VAND, VTBL, VUSHR, VTBL,
-//     VAND — five ops and a 48-byte RODATA load) collapses to the same one.
+// WHILELO and MATCH share one predicate pipe on Neoverse N2, so bodies with one predicate
+// op per block (quote, structural) are staged: two single blocks under PTRUE, a
+// two-vector step, a four-vector loop, and WHILELO only for the last < VL bytes. The
+// escape bodies have three per block whatever surrounds them, so they take a plain PTRUE
+// loop.
 //
-//  3. THE RESULT NEVER LEAVES THE VECTOR DOMAIN. MATCH — and CMPLO/CMPLT/ORRS —
-//     set NZCV directly, so "did this block match" is a plain branch rather than
-//     NEON's two VMOV cross-domain moves feeding two CBNZs. Position recovery is
-//     BRKB (the lanes before the first true) plus INCP (add their count to the
-//     offset): one cross-domain transfer instead of two, no RBIT/CLZ/LSR bit
-//     arithmetic, and the two half-block recovery paths fold into one because
-//     BRKB counts across the whole vector.
+// useSVE2 is read here because an if in the Go wrapper would stop it inlining.
 //
-// The bodies are VECTOR-LENGTH AGNOSTIC: WHILELO sizes the predicate, INCB
-// advances by however many bytes a vector holds, INCP counts lanes. The same
-// code therefore scans 16 bytes per block on a 128-bit implementation (N2) and
-// 32 or 64 on a wider one, with no change and no re-verification. MATCH's
-// per-segment semantics are why each match set must hold the target bytes in
-// EVERY 128-bit segment; TRN1-of-two-DUPs and LD1RQB (load-and-replicate-quad)
-// both do that by construction, at any vector length.
+// The Go assembler has no SVE mnemonics, so those are WORDs. SVE's conditions are plain
+// NZCV: ANY is NE and NONE is EQ.
 //
-// THE STAGED LOOP, and why WHILELO is not the steady state. The obvious SVE
-// body is one WHILELO-predicated block in a loop, which is what these scanners
-// were first written as — and on N2 it tops out at 23.6 GB/s, or 2.3 cycles per
-// 16-byte block. The limit is the PREDICATE PIPE: WHILELO and MATCH are both
-// predicate ops and both issue on the one M0 pipe, so two per block is two
-// cycles before anything else is counted. Predication is what makes the ragged
-// end free, but the ragged end happens once.
-//
-// So the bodies that cost ONE predicate op per block (indexQuoteOrBackslash,
-// indexStructural) are staged instead: two unpredicated single blocks under a
-// hoisted PTRUE, then one peeled two-vector step, then a four-vector loop, and
-// only the final < VL bytes go back to WHILELO. The stages are sized by where
-// the corpus actually ends a string — 50% of cloudflare's strings are under 16
-// bytes and 47% are 16-31, so the two peeled blocks carry the mass and never
-// pay a loop bound. Measured against the plain WHILELO loop with the match at
-// the offset a real caller would see (long buffer, early match): -5.6% at 4-12
-// bytes (PTRUE breaks the dependence of the first load on the length argument,
-// which WHILELO put on it), -9.7% at 16-31, -13% to -21% through 128, and
-// -30% to -47% from 256 bytes up, where the unrolled loop reaches 39 GB/s.
-// End to end that is skip-heavy -45%, string_unicode -11%, and the cloudflare
-// family -0.7%.
-//
-// The two escape scanners deliberately do NOT get the unrolled stages. Their
-// block costs three predicate ops (MATCH, the range compare, ORRS), so at one
-// predicate pipe they are pinned at three cycles per vector no matter how few
-// other instructions surround them: unrolling would remove loop overhead that
-// is not the limit and add transition bands for nothing. They take the PTRUE
-// bulk loop only, which is the part that pays — four predicate ops per block
-// down to three.
-//
-// WHY THE FEATURE GATE IS HERE AND NOT IN GO. The natural spelling is an `if
-// useSVE2` in the Go dispatch wrapper, but that gives the wrapper two calls,
-// which costs 124 against the inliner's budget of 80 — indexCloseOrEscape stops
-// inlining into ReadKey/ReadStringOrNull/SkipString/decodeEscaped and every
-// generated decoder, the regression AGENTS.md records as worth ~5% on cloudflare
-// when it was fixed in the other direction. Reading the flag in assembly keeps
-// the Go side a single unconditional call (cost 61, still inlined) and costs the
-// SVE2 path three instructions: an ADRP+LDRB pair independent of the argument
-// setup, and a perfectly-predicted not-taken CBZ. Non-SVE2 cores pay those three
-// plus one taken branch into the unchanged NEON routine. Same shape as the
-// amd64 side, which reads ·useAVX2(SB) inside simd_amd64.s for the same reason.
-//
-// The Go assembler has no SVE mnemonics (checked on Go 1.26), so the SVE
-// instructions are emitted as WORD constants. Every encoding below was produced
-// by GNU as 2.42 from the mnemonic in the trailing comment, and `objdump -d` of
-// the built archive is what re-checks that they landed as intended; the
-// differential tests (TestIndexVariantsFlip, TestIndexFunctionsMatchScalar) pin
-// the behaviour. Control flow stays in ordinary Go asm: SVE's condition aliases
-// are just NZCV, so ANY is NE and NONE is EQ, and BNE/BEQ read them directly.
-//
-// Async preemption cannot fire inside hand-written assembly — isAsyncSafePoint
-// rejects any frame with abi.FuncFlagAsm set — so no goroutine switch can happen
-// between these instructions. That is what makes predicate registers safe here:
-// runtime.asyncPreempt saves V0-V31 but knows nothing of P0-P15, so a preemption
-// mid-body would be the one way to lose them. The only interruption a leaf asm
-// body can take is a signal, across which the kernel saves and restores the full
-// SVE state, and no predicate value outlives such a context.
+// runtime.asyncPreempt does not save P0-P15. Predicates are safe here only because async
+// preemption never stops inside assembly.
 
-// The structural match set: one 128-bit quad holding '{', '}', '[' and ']' with
-// the remaining lanes filled with '"'. LD1RQB replicates it into every segment.
-// Bytes: 7b 7d 5b 5d 22 22 22 22 | 22 22 22 22 22 22 22 22
+// The structural match set: '{', '}', '[', ']', and '"' in the remaining lanes.
 DATA sveStructSet<>+0(SB)/8, $0x222222225d5b7d7b
 DATA sveStructSet<>+8(SB)/8, $0x2222222222222222
 GLOBL sveStructSet<>(SB), RODATA|NOPTR, $16
 
 // func indexQuoteOrBackslashArm64(b []byte, i int) int
 //
-// The arm64 entry point for the '"'-or-'\\' scan: the index in b of the first
-// such byte at or after i, or len(b). Runs the SVE2 body below on an SVE2 core
-// and tail-calls the NEON routine otherwise — the two share this frame layout,
-// which is what makes that tail branch legal. The match set is built in-register
-// as alternating '"'/'\\' bytes, so there is no table and no memory operand on
-// the critical path.
-//
-// This is the staged body described above: two unpredicated single blocks (which
-// is where a corpus string almost always ends), one peeled pair, a four-vector
-// loop for long text, and a predicated remainder. See indexQuoteOrBackslashNEON
-// for why the scan start is an argument rather than a b[i:] reslice at the call
-// site; here it is also free, because x2 is the offset register the body already
-// carries and merely starts at i instead of zero.
+// Returns the index in b of the first '"' or '\\' byte at or after i, or len(b). The NEON
+// routine shares this frame layout, which makes the tail branch to it legal.
 TEXT ·indexQuoteOrBackslashArm64(SB), NOSPLIT, $0-40
 	MOVBU ·useSVE2(SB), R9
 	CBZ   R9, qbNEON
@@ -683,19 +544,7 @@ qbNEON:
 
 // func indexEscapeArm64(b []byte) int
 //
-// The arm64 entry point for the escape scan: first '"', '\\' or control byte
-// < 0x20, or len(b). The control-byte half is one unsigned CMPLO against #32,
-// where NEON needs a VUMIN and a VCMEQ.
-//
-// This one keeps a plain single-vector bulk loop rather than the quote
-// scanner's unrolled stages, and the reason is the predicate budget again. Its
-// block costs THREE predicate ops (MATCH, CMPLO, ORRS) where the quote
-// scanner's costs one, so at one predicate pipe the loop is already pinned at
-// three cycles per vector however few other instructions surround it: unrolling
-// removes loop overhead that is not the limit, and only adds the code and the
-// transition bands. Dropping the per-block WHILELO — four predicate ops to
-// three — is the part that does pay, and that is what the PTRUE bulk loop here
-// buys.
+// Returns the index of the first '"', '\\' or control byte < 0x20, or len(b).
 TEXT ·indexEscapeArm64(SB), NOSPLIT, $0-32
 	MOVBU ·useSVE2(SB), R9
 	CBZ   R9, esNEON
@@ -744,31 +593,9 @@ esNEON:
 
 // func indexEscapeNonASCIIArm64(b []byte) int
 //
-// The arm64 entry point for the widened escape scan: indexEscapeArm64's
-// predicate plus non-ASCII bytes.
-//
-// The two range halves are folded into ONE compare. What the widened predicate
-// wants is "the byte is not in [0x20, 0x7f]" — a control byte below that range
-// or a non-ASCII byte above it — and subtracting the low end turns the interval
-// into a single unsigned test: (c - 0x20) >= 0x60 holds for exactly 0x00-0x1f
-// (which wrap to 0xe0-0xff) and 0x80-0xff (which land on 0x60-0xdf), and fails
-// for the printable ASCII between them. So a SUB and a CMPHS replace the
-// separate CMPLO/CMPLT pair and the ORR that joined them.
-//
-// That is worth more than the one instruction it saves, because the two it
-// removes are PREDICATE ops while the one it adds is an ordinary vector op, and
-// predicate issue is this loop's limit on N2. The first version of this routine
-// — MATCH, CMPLO, ORR, CMPLT, ORRS, five predicate ops per block — was the one
-// scanner of the four that LOST to NEON on long clean runs (EscapeString
-// log_line_clean +4.4%, mostly_clean_one_quote +5.3%) despite executing fewer
-// instructions in total: NEON spreads its eight vector ops over two vector
-// pipes, where predicate ops serialize on one. At three predicate ops the long
-// runs come back. SUB is unpredicated, so it also computes on the lanes the
-// zeroing load left at zero; harmless, because CMPHS is predicated and those
-// lanes cannot reach the result.
-//
-// Same three predicate ops per block as indexEscapeArm64, so the same plain
-// PTRUE bulk loop rather than the quote scanner's unrolled stages.
+// indexEscapeArm64 that also stops at bytes >= 0x80. Both ranges fold into one unsigned
+// test, (c - 0x20) >= 0x60, which holds for 0x00-0x1f and 0x80-0xff; separate compares
+// would add predicate ops. SUB is unpredicated, but CMPHS masks the inactive lanes.
 TEXT ·indexEscapeNonASCIIArm64(SB), NOSPLIT, $0-32
 	MOVBU ·useSVE2(SB), R9
 	CBZ   R9, euNEON
@@ -820,20 +647,8 @@ euNEON:
 
 // func indexStructuralSVE2(b []byte, i int) int
 //
-// SVE2 twin of indexStructuralNEON: first '{', '}', '[', ']' or '"' at or after
-// i, or len(b). All five bytes live in one MATCH. Unlike the three scanners
-// above this one is reached through a Go-level `if useSVE2` rather than an
-// in-assembly gate: its dispatcher (indexStructuralAt) already carries a length
-// test and a 16-byte SWAR prescan, so it is far past the inline budget either
-// way and the branch costs nothing there.
-//
-// One predicate op per block like the quote scanner, and the same staged body
-// — two single blocks under PTRUE, a two-vector step, a four-vector loop, the
-// ragged end under WHILELO — so its callers (SkipValue's container walk, the
-// resumable scanner) can hand it the rest of the document from any offset,
-// however little of it is left: a remainder of under a vector is one WHILELO
-// block, where it used to be a byte loop in Go costing eleven instructions a
-// byte (a 24-byte scan was 284 instructions).
+// Returns the index of the first '{', '}', '[', ']' or '"' byte at or after i, or len(b).
+// Its Go caller is past the inline budget anyway, so the gate is there.
 TEXT ·indexStructuralSVE2(SB), NOSPLIT, $0-40
 	MOVD b_base+0(FP), R0
 	MOVD b_len+8(FP), R1

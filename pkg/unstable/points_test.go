@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// genRing builds a JSON ring of points of n numbers each, drawing element
-// shapes from both sides of the kernel's line.
+// genRing builds a ring of points of n numbers each, from element shapes the kernel takes
+// and, if odd, ones it does not.
 func genRing(rng *rand.Rand, n, count int, sep string, odd bool) string {
 	num := func() string {
 		switch r := rng.Intn(20); {
@@ -52,8 +52,7 @@ func genRing(rng *rand.Rand, n, count int, sep string, odd bool) string {
 		b.WriteString("]")
 	}
 	if rng.Intn(3) == 0 {
-		// Whitespace before the ring's ']', up to past the next window: the
-		// walk looks for a point's separator across windows of whitespace.
+		// Whitespace before the ring's ']' can run past the next window.
 		b.WriteString("\n" + strings.Repeat(" ", rng.Intn(150)))
 	}
 	b.WriteString("]")
@@ -118,12 +117,8 @@ func checkPoints3(t *testing.T, data []byte, i int) {
 	}
 }
 
-// TestFloat64PointsMatchesPerPoint holds DecodeFloat64Points with the points
-// walk to the same reader without it — which is the generated per-point
-// decoder, element for element — over generated rings of two- and
-// three-number points: every separator and whitespace shape, numbers either
-// side of the kernel's line, nulls, points of the wrong length, trailing
-// commas, truncation, and rings followed by more of the document.
+// TestFloat64PointsMatchesPerPoint holds DecodeFloat64Points with the points walk to itself
+// without it, over regular, odd and truncated rings.
 func TestFloat64PointsMatchesPerPoint(t *testing.T) {
 	rng := rand.New(rand.NewSource(21))
 	seps := []string{",", ", ", ",\n        ", " , ", ",\t", ",\n" + strings.Repeat(" ", 70), strings.Repeat(" ", 90) + ",", "\n" + strings.Repeat(" ", 130) + ", "}
@@ -159,13 +154,9 @@ func TestFloat64PointsMatchesPerPoint(t *testing.T) {
 	}
 }
 
-// TestFloat64PointsMatchesStdlib decodes rings of regular points with the
-// walk on and compares with encoding/json — the premise the per-point
-// differential rests on — and then walks each ring with each body of the
-// kernel alone, resuming after each point it hands back: every value it writes
-// must be encoding/json's, and every point it hands back must hold a number it
-// declines by design (kernelDeclines). A walk that handed every point back
-// would pass the differential.
+// TestFloat64PointsMatchesStdlib compares regular rings with encoding/json, then walks each
+// ring with the kernel alone: every point it hands back must hold a number it declines by
+// design (kernelDeclines), or the differential would be vacuous.
 func TestFloat64PointsMatchesStdlib(t *testing.T) {
 	defer restoreKernels()
 	for _, body := range append([]kernelBody{{"host", false, restoreKernels}}, floatRunBodies()...) {
@@ -243,10 +234,8 @@ func testFloat64PointsMatchesStdlib(t *testing.T, body kernelBody) {
 	}
 }
 
-// pointRing builds a ring of count points in one of the corpus's shapes:
-// canada's compact 17-digit pairs, canada_geometry's shortest forms, and
-// large-json's pretty-printed triples (a point a line, indented, with a
-// trailing 0).
+// pointRing builds a ring in one of the corpus's shapes: canada's compact 17-digit pairs,
+// canada_geometry's shortest forms, or pretty-printed triples with a trailing 0.
 func pointRing(shape string, count int) []byte {
 	rng := rand.New(rand.NewSource(5))
 	var b strings.Builder
@@ -278,10 +267,8 @@ func pointRing(shape string, count int) []byte {
 	return []byte(b.String() + strings.Repeat(" ", 100))
 }
 
-// BenchmarkFloat64Points decodes rings of the corpus's point shapes through
-// DecodeFloat64Points into a reused slice, reporting the cost per point;
-// ringN/ is a ring of N points, so a short ring measures what each call and
-// each ring end cost.
+// BenchmarkFloat64Points reports the cost per point; the short ring shows what each call and
+// ring end cost.
 func BenchmarkFloat64Points(b *testing.B) {
 	for _, shape := range []string{"canada", "geometry", "citylots"} {
 		for _, count := range []int{6, 1000} {

@@ -25,17 +25,14 @@ func TestDecodeAny(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: got %#v want %#v", c, got, want)
 		}
-		// the compact form must agree on these whitespace-free inputs
 		gc, err := DecodeAnyCompact([]byte(c))
 		if err != nil || !reflect.DeepEqual(gc, want) {
 			t.Errorf("%q compact: got %#v err %v", c, gc, err)
 		}
 	}
-	// leading/trailing whitespace is fine (non-compact)
 	if v, err := DecodeAny([]byte("  \n [ 1 , 2 ] \t")); err != nil || !reflect.DeepEqual(v, []any{1.0, 2.0}) {
 		t.Errorf("whitespace: got %#v err %v", v, err)
 	}
-	// trailing non-whitespace is rejected
 	if _, err := DecodeAny([]byte(`1 2`)); err == nil {
 		t.Error("trailing data accepted")
 	}

@@ -151,7 +151,7 @@ Rules:
   reported). A sibling whose import qualifiers disagree with the input's
   (`qualifiersAgree`) is skipped whole, with a warning.
 - **Defined scalar types** (`type Severity string`) register in `g.scalarTypes`
-  (`declaresScalar` resolves forward references; `scalarKind` follows the chain at
+  (`underlying` resolves forward references; `scalarKind` follows the chain at
   use) and are read with the kind's own reader and stored through a conversion
   (`scalarAs`), so null and nocopy behave exactly as for the plain kind. No method;
   not counted by `isFlatScalarStringStruct`, which is only a presize hint.

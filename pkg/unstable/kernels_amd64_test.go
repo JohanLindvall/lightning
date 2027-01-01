@@ -1,13 +1,10 @@
 package unstable
 
-// floatRunVBMIHost and valid512Host are the host's body selectors, which the
-// tests flip to run each body the CPU has.
+// The host's body selectors.
 var floatRunVBMIHost, valid512Host = useFloatRunVBMI, useValid512
 
-// floatRunBodies lists the decimal-array kernel's bodies this host can run:
-// the AVX2 one, which refines Eisel-Lemire's product where eiselLemire64 does,
-// and, with AVX-512 VBMI, the VBMI one, which declines those numbers instead.
-// Both take numbers of up to 19 digits; selecting one turns the kernel on.
+// floatRunBodies lists the decimal-array kernel's bodies this host can run: AVX2, which
+// refines Eisel-Lemire's product, and with AVX-512 VBMI the VBMI one, which does not.
 func floatRunBodies() []kernelBody {
 	if !floatRunHost {
 		return nil
@@ -23,9 +20,8 @@ func floatRunBodies() []kernelBody {
 	return b
 }
 
-// validRunBodies lists the validation walks' bodies this host can run: AVX2,
-// and with AVX-512BW the mask-register one. Selecting one turns both walks,
-// flat and ring, on.
+// validRunBodies lists the validation walks' bodies this host can run: AVX2, and with
+// AVX-512BW the mask-register one.
 func validRunBodies() []kernelBody {
 	if !validRunHost {
 		return nil
@@ -41,7 +37,6 @@ func validRunBodies() []kernelBody {
 	return b
 }
 
-// restoreKernels puts every number-kernel flag back to the host's.
 func restoreKernels() {
 	useFloatRun, useFloatRunLong, useFloatRunVBMI = floatRunHost, floatRunLongHost, floatRunVBMIHost
 	useValidRun, useValidPoints, useValid512 = validRunHost, validPointsHost, valid512Host

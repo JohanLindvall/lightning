@@ -5,31 +5,23 @@ import (
 	"unsafe"
 )
 
-// Batched scalar-array readers: each decodes a whole JSON array of numbers in
-// one call, which is what lets runs of them go to the SIMD kernels. Semantics
-// match the generated per-element loop exactly: a null root yields a nil slice
-// (fixed arrays are left untouched), a null element a zero value, error
-// identities and positions are the Read* readers' (which the elements the
-// kernels leave go through), a nil *out is presized with CountArrayScalars just
-// as slicePresize emitted, and a trailing comma is rejected.
+// Batched scalar-array readers: each decodes a whole JSON array of numbers in one call,
+// so that runs of them can go to the SIMD kernels. The generator routes a slice or
+// fixed-size array here when its element is a bare float64, int or uint kind.
 //
-// The generator routes a slice or fixed-size-array field here whenever the
-// element is a bare float64/int/uint kind; other element types (float32, bool,
-// strings, structs, ...) keep the generated loop.
+// Semantics match the generated per-element loop: a null root yields a nil slice (fixed
+// arrays are left untouched), a null element a zero value, errors and their positions are
+// the Read* readers', and a trailing comma is rejected.
 //
 // A slice reader replaces the slice's contents, keeping its backing array, as
-// encoding/json documents ("Unmarshal resets the slice length to zero and then
-// appends each element"). On an error *out holds the elements decoded so far.
-// The bodies take and return the slice by value: appending through *out would
-// reload and store its header for every element, since the compiler cannot prove
-// that it does not alias data.
+// encoding/json does. On an error inside the array *out holds the elements decoded so
+// far. The bodies take and return the slice by value: the compiler cannot prove that *out
+// does not alias data, so appending through it would reload and store the header for
+// every element.
 //
-// Each slice reader has an ...Arena twin for the //lightning:arena decoders,
-// which carves the fresh presized backing from a shared chunk instead of
-// allocating per slice (see Arena); a nil arena allocates.
+// Each slice reader has an ...Arena twin that carves a fresh backing from a shared chunk
+// (see Arena); a nil arena allocates.
 
-// intKind and uintKind are the integer element kinds the generic readers
-// stencil over. rune and byte are covered as aliases of int32 and uint8.
 type intKind interface {
 	~int | ~int8 | ~int16 | ~int32 | ~int64
 }
@@ -89,9 +81,8 @@ func afterComma(data []byte, i int) (int, error) {
 	return i, err
 }
 
-// commaNumber returns the index of a number that follows a ',' at data[i], directly
-// or after one space, and 0 otherwise. It is nextElement for nearly every element,
-// without its call.
+// commaNumber returns the index of a number that follows a ',' at data[i], directly or
+// after one space, and 0 otherwise. It saves nearly every element the nextElement call.
 func commaNumber(data []byte, i int) int {
 	if uint(i+2) < uint(len(data)) && data[i] == ',' {
 		i++
@@ -133,27 +124,19 @@ func decodeFloat64Slice(s []float64, data []byte, i int, a *Arena[float64]) ([]f
 	if closed || err != nil {
 		return s, i, err
 	}
-	// The SIMD decimal-run kernel takes over wherever an element starts with a
-	// digit or a '-' (useFloatRun): it writes every following element of at most
-	// 15 digits and no exponent — each one Clinger's exact fast path — and stops
-	// at the first it does not convert, which the scalar reader then takes
-	// (hold). run counts down to off on unproductive calls: 1 at first, 2 once
-	// the kernel has taken something. An array it cannot help therefore costs
-	// one call, while one it HAS helped survives two such elements in a row,
-	// without which mesh_pretty's 20-digit "0.00…" normals sent 9,523 of one
-	// array's 10,800 values to the scalar reader.
+	// The SIMD kernel (useFloatRun) takes over wherever an element starts with a digit or
+	// a '-', and stops at the first element it does not convert, which the scalar reader
+	// then takes (hold). run counts down to off on unproductive calls: 1 at first, 2 once
+	// the kernel has taken something, so an array it cannot help costs one call, and one
+	// it has helped survives two such elements in a row.
 	run, hold := 0, false
 	if useFloatRun {
 		run = 1
 	}
 	if s == nil {
-		// A fresh target. The kernel takes the array's first elements into a
-		// stack buffer, and an array that closes there is allocated exactly,
-		// with no presize count: for the short arrays that dominate documents
-		// like marine_ik that was a second pass and a second call per array.
-		// 32 slots keep the kernel's first block free of its capacity walk,
-		// which it runs with fewer than 25 left. It needs 80 bytes from its
-		// first block; nearer the end the call and the buffer would be wasted.
+		// A fresh target. The kernel takes the first elements into a stack buffer, and an
+		// array that closes there is allocated exactly, without a presize count. The
+		// kernel converts nothing with fewer than 80 bytes left.
 		if run != 0 && uint(i)+80 <= uint(len(data)) && (data[i]-'0' <= 9 || data[i] == '-') {
 			var buf [32]float64
 			n, p, closed := parseFloatRun(data, i, buf[:])
@@ -202,9 +185,8 @@ func decodeFloat64Slice(s []float64, data []byte, i int, a *Arena[float64]) ([]f
 	}
 }
 
-// DecodeIntSlice decodes a JSON array of integers at data[i] into *out. An
-// element reads as ReadInt64OrNull reads it and is converted to T as the
-// generated per-element code converted (wrapping, not saturating). A JSON null
+// DecodeIntSlice decodes a JSON array of integers at data[i] into *out. An element reads
+// as ReadInt64OrNull reads it and is converted to T, wrapping on overflow. A JSON null
 // sets *out to nil; a null element decodes as 0.
 func DecodeIntSlice[T intKind](out *[]T, data []byte, i int) (int, error) {
 	return DecodeIntSliceArena(out, data, i, nil)
@@ -244,14 +226,11 @@ func decodeIntegerSlice[T intKind | uintKind](s []T, data []byte, i int, a *Aren
 	if closed || err != nil {
 		return s, i, err
 	}
-	// The SIMD run kernel (useIntRun), driven as in decodeFloat64Slice: it takes
-	// runs of at most 8 digits, and a sign, null, a fraction or a longer number
-	// is the scalar reader's. tmp receives its values for the element kinds it
-	// cannot write directly (narrower than 8 bytes). The spare capacity is also
-	// the array's remaining length when the target was presized, which is what
-	// intRunMinSlots gates on: a kernel with a per-call cost of its own (arm64's
-	// classifies a 64-byte block) is not worth calling for the two-element
-	// arrays of a schema like twitter_status's indices.
+	// The SIMD kernel (useIntRun), driven as in decodeFloat64Slice, takes runs of
+	// unsigned integers of at most 8 digits. tmp receives its values for elements
+	// narrower than the 8 bytes it writes. The spare capacity is the remaining length of
+	// a presized array, so intRunMinSlots keeps arrays too short to repay the call away
+	// from the kernel.
 	run := 0
 	if useIntRun {
 		run = 1
@@ -297,22 +276,13 @@ func decodeIntegerSlice[T intKind | uintKind](s []T, data []byte, i int, a *Aren
 	}
 }
 
-// DecodeFloat64Array decodes a JSON array of numbers at data[i] into the
-// fixed-size array whose backing the caller passes as out (out = arr[:]). It
-// mirrors the generated fixed-array decoder: the array is zeroed, up to
-// len(out) elements are decoded, extras are skipped, a short JSON array leaves
-// the tail zero, and a JSON null leaves the array untouched.
+// DecodeFloat64Array decodes a JSON array of numbers at data[i] into the fixed-size array
+// backing out (out = arr[:]). The array is zeroed and up to len(out) elements are
+// decoded; extras are skipped, a short JSON array leaves the tail zero, and a JSON null
+// leaves the array untouched.
 func DecodeFloat64Array(out []float64, data []byte, i int) (int, error) {
-	// A coordinate point ([2]float64, [3]float64) is the whole array in one
-	// call of the SIMD decimal-run kernel, closed at its ']': when it fills
-	// every slot and closes the array, that is the answer. Anything else (a
-	// shorter or longer array, an element the kernel hands back) starts again
-	// below, where the kernel's partial writes are cleared.
-	//
-	// Only the kernel's VBMI body is used here: coordinates are 16- and
-	// 17-digit numbers (canada, large-json), which only that body converts,
-	// and on a two-slot array the AVX2 body's refusal cost a call per point —
-	// canada +19%.
+	// One kernel call usually decodes a whole coordinate point. If it does not fill every
+	// slot and close the array, decodeArray starts again, clearing its partial writes.
 	if useFloatRunLong && len(out) > 0 && uint(i) < uint(len(data)) && data[i] == '[' {
 		if n, p, closed := parseFloatRunV(data, i+1, out); closed != 0 && n == len(out) {
 			return p + 1, nil
@@ -338,7 +308,7 @@ func DecodeUintArray[T uintKind](out []T, data []byte, i int) (int, error) {
 	})
 }
 
-// decodeArray is the fixed-array loop, over the reader of one element.
+// decodeArray is the fixed-array loop over read, which reads one element.
 func decodeArray[T any](out []T, data []byte, i int, read func([]byte, int) (T, int, error)) (int, error) {
 	if uint(i) >= uint(len(data)) || data[i] != '[' {
 		return notOpen(data, i, ErrExpectArray)
@@ -367,42 +337,30 @@ func decodeArray[T any](out []T, data []byte, i int, read func([]byte, int) (T, 
 	return i, err
 }
 
-// DecodeByteSlice decodes the JSON value at data[i] into *out with
-// encoding/json's []byte semantics, which accept two shapes: a string value is
-// base64 (StdEncoding, decoded with the same base64.Decode call the stdlib
-// uses, so accepted inputs and error identities match), and an array is the
-// numeric element form (each element parsed like any uint kind, overflow wrap
-// included) shared with every other uint slice. null yields a nil slice. Like
-// the other slice readers it replaces *out's contents, reusing its backing when
-// the decoded bytes fit.
+// DecodeByteSlice decodes the JSON value at data[i] into *out with encoding/json's []byte
+// semantics: a string is base64 (StdEncoding, with the same errors), an array is numeric,
+// read as DecodeUintSlice reads it, and null yields a nil slice. It replaces *out's
+// contents, reusing its backing when the decoded bytes fit.
 //
-// On a decode error *out holds the prefix that did decode, the partial-progress
-// semantics the readers here share — and here it is not merely a convention:
-// reusing the backing means a failed base64 decode has already overwritten the
-// caller's previous bytes, so leaving *out alone would report a stale length
-// over rewritten data. encoding/json, which always decodes into a fresh buffer,
-// leaves its target untouched instead; a caller that must keep the old value
-// across a failed decode has to keep its own copy.
+// On a base64 error *out holds the prefix that did decode, where encoding/json leaves its
+// target untouched: the reused backing has already been overwritten, so a caller that
+// needs the old value across a failed decode must keep its own copy.
 func DecodeByteSlice(out *[]byte, data []byte, i int) (int, error) {
 	return DecodeByteSliceArena(out, data, i, nil)
 }
 
-// DecodeByteSliceArena is DecodeByteSlice with the numeric-array form's backing
-// carved from a. The base64 form keeps a plain make: its length comes from the
-// string body, not a presize count, and Decode fills every byte, so there is no
-// zeroing to save.
+// DecodeByteSliceArena is DecodeByteSlice with the numeric form's fresh backing carved
+// from a. The base64 form always uses make.
 func DecodeByteSliceArena(out *[]byte, data []byte, i int, a *Arena[byte]) (int, error) {
 	if uint(i) >= uint(len(data)) || data[i] != '"' {
-		// null, '[', or an error — all exactly the shared uint-slice reader.
 		return DecodeUintSliceArena(out, data, i, a)
 	}
 	s, end, err := ReadStringNoCopyOrNull(data, i)
 	if err != nil {
 		return end, err
 	}
-	// A nil *out always goes through make so an empty base64 string yields the
-	// non-nil empty slice encoding/json produces (null, not "", is what maps to
-	// a nil slice).
+	// A nil *out always goes through make: "" must yield a non-nil empty slice, as in
+	// encoding/json.
 	b := *out
 	if need := base64.StdEncoding.DecodedLen(len(s)); b == nil || cap(b) < need {
 		b = make([]byte, need)

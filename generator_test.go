@@ -1,21 +1,9 @@
-// generator_test.go drives the generator end to end: every case is a schema
-// source that is generated into a throwaway module and then COMPILED.
+// generator_test.go generates each case's schema into a throwaway module and compiles
+// it. The generator's failure mode is exiting 0 after writing a package that does not
+// build, which only the compiler catches.
 //
-// Compilation is the assertion that matters. The generator's failure mode is
-// not a panic or a returned error — it is exiting 0 after writing a package
-// that does not build: a decoder function declared twice because a name was
-// reserved without consulting the reservation set, an import decided by
-// substring-scanning generated text that also contains JSON key literals, a
-// foreign RawMessage look-alike emitted with no import at all. Nothing short of
-// handing the output to the compiler catches those, which is why this file
-// spends a `go build` per case rather than asserting on generated text: an
-// assertion on text pins today's formatting, while an assertion on the compiler
-// pins the only property that matters.
-//
-// The schema sources below are raw string literals, so their struct tags are
-// written as interpreted-string literals ("json:\"x\"") instead of the usual
-// backticks — a backtick cannot appear inside a raw string, and Go accepts
-// either literal form as a tag.
+// Schemas are raw string literals, so their struct tags are written as interpreted
+// strings ("json:\"x\"").
 package main
 
 import (
@@ -32,52 +20,39 @@ import (
 	"testing"
 )
 
-// probeEmpty is the default probe. The schemas declare `package main` so the
-// generated decoder can be compiled by itself in a temp module, and a main
-// package needs a func main to build; a case that only checks compilation has
-// nothing to run.
+// probeEmpty is the default probe: the schemas declare package main, which needs a func
+// main to build.
 const probeEmpty = "package main\n\nfunc main() {}\n"
 
 type genCase struct {
-	name string
-	// schema is written to data.go and handed to the generator.
+	name   string
 	schema string
-	// probe, when set, replaces the empty func main with a program that decodes
-	// and prints; the case then compiles AND runs it, asserting want against its
-	// stdout. Anything compared against encoding/json must go through a
-	// methodless twin (type rootStd Root): Root has a generated UnmarshalJSON,
-	// so json.Unmarshal into a *Root delegates straight back to lightning and
-	// would compare the decoder against itself.
+	// probe, when set, replaces the empty func main with a program whose stdout must
+	// equal want. Compare with encoding/json only through a methodless twin (type
+	// rootStd Root): json.Unmarshal into a *Root would call lightning.
 	probe string
 	want  string
-	// wantErr, when set, is a substring the generator's error must contain. Such
-	// a case compiles nothing — a failed run writes no decoder.
+	// wantErr, when set, is a substring of the generator's error; nothing is compiled.
 	wantErr string
-	// wantWarn and wantNoWarn are substrings that must, and must not, appear on
-	// the generator's diagnostic stream.
+	// wantWarn and wantNoWarn are substrings that must and must not appear in the
+	// generator's diagnostics.
 	wantWarn   []string
 	wantNoWarn []string
-	// extra are further files written beside data.go — the package's sibling
-	// files, which the generator reads for types but never generates for.
+	// extra are files written beside data.go, which the generator reads for types but
+	// does not generate for.
 	extra map[string]string
-	// wantMethods, when set, is exactly the set of receiver types the
-	// generated file declares UnmarshalJSON on.
+	// wantMethods, when set, is the exact set of receivers the generated file declares
+	// UnmarshalJSON on.
 	wantMethods []string
-	// vet catches diagnostics that compilation alone accepts, such as self-assignments.
+	// vet runs go vet, which catches what compilation accepts, such as
+	// self-assignments.
 	vet bool
 }
 
 var genCases = []genCase{
 	{
-		// A type another root reached got no method, whatever it carried —
-		// its directives drew a "no effect" warning — so a record that is
-		// nested in a schema AND arrives on its own (a dashboard target in
-		// an API request; a filter another package's decoder delegates to)
-		// had to be moved out of the schema or shadowed. A directive on such
-		// a type makes it a root as well: a method under its own directives,
-		// while the copy inside the reaching root keeps the root's. The probe
-		// shows the same object refused through Item's strict method and
-		// skipped through the loose Root.
+		// A directive on a type another root reaches makes it a root too, under its own
+		// directives; the copy inside the reaching root keeps that root's.
 		name: "a_directive_makes_a_reached_type_a_root_too",
 		schema: `package main
 
@@ -123,13 +98,9 @@ through the root: <nil> 1
 		wantNoWarn:  []string{"no effect"},
 	},
 	{
-		// An `any` field decoded every number to a float64, and a schema that
-		// keeps a default as the author wrote it (Hugin's template
-		// parameters: `default: 0.95` must survive as "0.95") had to stay on
-		// encoding/json for its UseNumber. The `number` tag option decodes
-		// the field's numbers, at every depth inside it, as json.Number —
-		// what UseNumber gives — and a plain any field is unchanged. The
-		// twin decodes through a Decoder with UseNumber for the comparison.
+		// The number option decodes numbers inside an any field, at every depth, as
+		// json.Number, like a Decoder with UseNumber. Plain any fields still get
+		// float64.
 		name: "the_number_tag_option_keeps_numbers_as_written",
 		schema: `package main
 
@@ -173,18 +144,10 @@ bad number: true true
 		wantWarn: []string{`json tag option "number" on field W is ignored`},
 	},
 	{
-		// `type raw Rule` is how a hand-written UnmarshalJSON decodes its
-		// own fields without recursing into itself, and the generator saw an
-		// identifier where it wanted a struct: the idiom's inner decode had
-		// to stay on encoding/json's reflect path (every one of Hugin's
-		// unmarshalers). A type defined over a struct, slice or map is a
-		// root now, with the underlying type's shape and its own directives
-		// — declared before or after what it is defined over, and over a
-		// chain of definitions — while the type it is defined over keeps its
-		// hand-written method. The probe decodes through both: the twin
-		// reaches Rule's method under encoding/json, lightning reaches it by
-		// delegation, and the method itself decodes through the generated
-		// root.
+		// `type raw Rule` is how a hand-written UnmarshalJSON decodes its own fields
+		// without recursing. A type defined over a struct, slice or map is a root with
+		// that shape and its own directives, in any declaration order and through
+		// chains, while the type it is defined over keeps its hand-written method.
 		name: "a_type_defined_over_a_struct_is_a_root",
 		schema: `package main
 
@@ -272,13 +235,8 @@ strict through the method: true
 		wantNoWarn:  []string{"twin", "rootStd"},
 	},
 	{
-		// A type from another package — anything but the three the generator
-		// knows — was "unsupported type", so a schema that names a record
-		// from a sibling package (Hugin's dashboard spec carries the explore
-		// request's filter type) could not be generated for. It is
-		// delegated to its own UnmarshalJSON now, in every position, as a
-		// local type with one is; a foreign type without the method fails
-		// to compile, which is the assertion the generator leans on.
+		// A type from another package is delegated to its own UnmarshalJSON in every
+		// position. One without the method fails to compile.
 		name: "a_type_from_another_package_is_delegated_to",
 		schema: `package main
 
@@ -340,13 +298,8 @@ stdlib    {1} [{2} {3}] {4} map[a:{5}] {-1}
 `,
 	},
 	{
-		// A field whose type has its own UnmarshalJSON was decoded
-		// structurally — the method never called — where encoding/json hands
-		// the method the value, null included. Such a type is delegated to
-		// now, in every position, from this file or a sibling; and a root
-		// that carries one is not generated for, since a second method
-		// would not compile and the author's is the one that decodes the
-		// shapes a structural decode gets wrong.
+		// A type with its own UnmarshalJSON is delegated to in every position, null
+		// included, and gets no generated method.
 		name: "a_types_own_unmarshaljson_is_called",
 		schema: `package main
 
@@ -447,12 +400,8 @@ error passes through: true
 		wantWarn:    []string{"type Own has its own UnmarshalJSON and is decoded through it; no method is generated"},
 	},
 	{
-		// //lightning:strict is the DisallowUnknownFields the generator had
-		// no equivalent of: a member no field answers to fails the decode
-		// with ErrUnknownKey instead of being skipped, at every level the
-		// root reaches. A non-strict root beside it sharing the nested type
-		// keeps skipping — the two roots get their own decoders for it, as
-		// they do for every other directive.
+		// Strictness applies at every level the root reaches. A non-strict root sharing
+		// the nested type still skips unknown keys.
 		name: "strict_refuses_unknown_keys",
 		schema: `package main
 
@@ -498,11 +447,8 @@ loose: <nil> 1
 `,
 	},
 	{
-		// A map keyed by an integer kind was "unsupported map key type" —
-		// only string keys existed — where encoding/json reads the member
-		// name as a number, which is how it writes such a map. A key that is
-		// a defined type over a string or an integer resolves the same way.
-		// The probe reads every form and a root map through the twin.
+		// Map keys may be of any integer kind, or of a type defined over a string or an
+		// integer, as in encoding/json.
 		name: "integer_and_defined_map_keys",
 		schema: `package main
 
@@ -557,8 +503,7 @@ bad key: json: invalid number
 `,
 	},
 	{
-		// omitzero is encoding/json's second encode-only option (Go 1.24);
-		// like omitempty it says nothing to a decoder and warns about nothing.
+		// omitzero, like omitempty, means nothing to a decoder and draws no warning.
 		name: "the_stdlib_second_encode_only_option_is_accepted",
 		schema: `package main
 
@@ -571,8 +516,8 @@ type Root struct {
 		wantNoWarn: []string{"unrecognized json tag option"},
 	},
 	{
-		// Sev is over a scalar that only a sibling declares, and is declared
-		// before the type it goes through: the order must not matter.
+		// Sev is over a scalar that only a sibling declares, and is declared before the
+		// type it goes through.
 		name: "a_scalar_chain_into_a_sibling_resolves_in_any_order",
 		schema: `package main
 
@@ -598,16 +543,8 @@ func main() {
 		want: "<nil> high\n",
 	},
 	{
-		// A type declared in another file of the package was "unknown type",
-		// even when both files were named on the command line: each input
-		// resolved names against itself alone. A real package keeps its
-		// record types where they are used — Hugin's Instance in state.go,
-		// its Notification in cardbuild.go — so the generator now reads the
-		// package's sibling files for their struct, slice, map and defined
-		// scalar types, resolves them as fields, and gives none of them a
-		// method: the root here reaches them, exactly as an in-file nested
-		// type is reached. The recursive Node crosses the file boundary and
-		// keeps its depth guard.
+		// Types from the package's other files resolve as fields but get no method
+		// here. The recursive Node crosses the file boundary and keeps its depth guard.
 		name: "types_declared_in_sibling_files_resolve",
 		schema: `package main
 
@@ -677,11 +614,7 @@ stdlib    [{1} {2}] "high" ["a" "b"] map[k:{3}] 1 2021-01-02 03:04:05 +0000 UTC
 		wantNoWarn:  []string{"no effect"},
 	},
 	{
-		// A named slice or map type in a FIELD position was rejected — only a
-		// root could be one — where encoding/json decodes it like the bare
-		// type. It decodes through the element type's own slice/map decoder
-		// with the destination converted to the underlying type, so it costs
-		// nothing the bare field does not; a null nils it like the bare one.
+		// A named slice or map field decodes like the bare type, null included.
 		name: "a_named_slice_or_map_type_may_be_a_field",
 		schema: `package main
 
@@ -728,10 +661,8 @@ stdlib    [{1}] map[a:{2}] [{3}] true
 `,
 	},
 	{
-		// A sibling that imports time (or encoding/json) under another alias
-		// cannot be spelled in the generated file, which imports under the
-		// input's qualifier: it is skipped whole, named in a warning, and the
-		// type stays unknown rather than half-resolved.
+		// A sibling that imports time or encoding/json under another alias cannot be
+		// spelled in the generated file, so it is skipped whole with a warning.
 		name: "a_sibling_with_another_import_alias_is_skipped",
 		schema: `package main
 
@@ -756,16 +687,8 @@ type Stamp struct {
 		wantWarn: []string{"other.go: its encoding/json or time import alias differs"},
 	},
 	{
-		// A defined scalar type — the enum idiom, `type Severity string` with
-		// constants — was "unknown type": the field switch knew the built-in
-		// kinds by name and nothing else, so a schema that names its
-		// severities, its states or its levels could not be generated for
-		// at all. Each such type now decodes as its underlying kind and
-		// converts, in every position a scalar can stand: a field, an
-		// element, a map value, a pointee, and through a chain of
-		// definitions in either declaration order. The probe decodes the
-		// same document through the methodless twin so every value is
-		// encoding/json's.
+		// A defined scalar type decodes as its underlying kind in every position a
+		// scalar can take, and through chains in either declaration order.
 		name: "defined_scalar_types_decode_as_their_kind",
 		schema: `package main
 
@@ -817,9 +740,7 @@ stdlib    "critical" 7 1.5 true "chained" ["a" "b"] map[k:3] "pointee" "esc\"ape
 `,
 	},
 	{
-		// A directive on a defined scalar type has nothing to govern; it is
-		// reported the way a directive on any other method-less declaration
-		// is, and the type still resolves where it is used.
+		// The directive has nothing to govern, but the type still resolves.
 		name: "defined_scalar_type_directive_warns",
 		schema: `package main
 
@@ -833,13 +754,8 @@ type Root struct {
 		wantWarn: []string{"a defined scalar type gets no UnmarshalJSON"},
 	},
 	{
-		// G1. namedStruct reserved its decoder name by writing g.used directly
-		// while every other emitter goes through g.uniq, so the anonymous struct
-		// behind the "item" field — reached second, and renamed by uniq only if
-		// the name is already taken — was handed the same name. Order-dependent:
-		// with the fields the other way round (the case below) uniq sees the
-		// collision and renames, so a field reorder flipped a working schema to
-		// one that does not compile.
+		// The named decoder and the anonymous struct behind "item" want the same name.
+		// The collision depends on field order; the next case has the other order.
 		name: "named_and_anonymous_decoder_name_collision",
 		schema: `package main
 
@@ -872,11 +788,8 @@ type Root struct {
 `,
 	},
 	{
-		// G2. The generated file's imports used to be decided by scanning the
-		// generated text for "time.Time" / "json.Number" / "unsafe.Sizeof" — but
-		// JSON key literals are emitted into the dispatch switch as string
-		// constants, so a key that merely looks like a qualified type name
-		// dragged in an import nothing used.
+		// Key literals appear in the generated text, so imports must not be decided by
+		// scanning it.
 		name: "json_key_literals_that_look_like_types",
 		schema: `package main
 
@@ -889,12 +802,8 @@ type Root struct {
 `,
 	},
 	{
-		// G2, the other direction: a schema can *use* time.Time and
-		// json.RawMessage in positions whose decode emits no qualified name at
-		// all (the readers take and return the value, the raw field is a byte
-		// span), so the generated file must import neither. An import claimed by
-		// a flag that fires per field rather than per emission fails to compile
-		// here, "imported and not used".
+		// These types decode without emitting a qualified name, so importing their
+		// packages would fail as unused.
 		name: "imported_types_that_are_never_emitted",
 		schema: `package main
 
@@ -911,8 +820,7 @@ type Root struct {
 `,
 	},
 	{
-		// G2/G3. encoding/json under an alias: the generated file has to spell
-		// the qualifier the schema uses and import it under that same alias.
+		// The generated file must import encoding/json under the alias the schema uses.
 		name: "aliased_encoding_json_import",
 		schema: `package main
 
@@ -944,13 +852,8 @@ type Root struct {
 `,
 	},
 	{
-		// G3. isRaw matched RawMessage/RawValue qualified by ANY package, so a
-		// foreign type of that name was decoded as if it were encoding/json's —
-		// generator exits 0, package does not compile (or, worse, compiles and
-		// appends raw bytes to something that is not a []byte). A foreign type
-		// is delegated to its own UnmarshalJSON now, whatever it is called, so
-		// the look-alike must reach ITS method, never the raw copy: the probe's
-		// method stamps what it was handed.
+		// A foreign type named RawMessage must be delegated to its own method, not
+		// copied as raw bytes. The probe's method stamps what it was handed.
 		name: "foreign_rawmessage_is_not_encoding_json",
 		schema: `package main
 
@@ -988,12 +891,8 @@ func main() {
 		want: "R:{\"x\":1} V:[1,2]\n",
 	},
 	{
-		// C1. encoding/json calls RawMessage's UnmarshalJSON even for a JSON
-		// null (documented), so the field ends up holding the four bytes "null".
-		// lightning skipped the assignment entirely, which lost the null/absent
-		// distinction RawMessage exists to preserve and — worse — left the
-		// PREVIOUS document's value in place when decoding into a reused target,
-		// the pattern this library encourages.
+		// A null RawMessage holds the bytes "null", also over a previous document's
+		// value in a reused target.
 		name: "raw_message_null_matches_stdlib",
 		schema: `package main
 
@@ -1052,13 +951,8 @@ reuse lightning="null","null" stdlib="null","null"
 `,
 	},
 	{
-		// A1. An unrecognized struct-tag option was silently ignored, so a typo'd
-		// ",nocpy" quietly turned off the aliasing the author asked for. Warned,
-		// not failed: unlike a //lightning: directive (which only ever comes from
-		// this generator), a json tag arrives from encoding/json, and rejecting
-		// its vocabulary outright would break every migrating schema.
-		// ",omitempty" is encode-only and meaningless when decoding, so it is
-		// accepted in silence.
+		// Unknown tag options warn rather than fail, since json tags may carry other
+		// packages' options. omitempty is accepted in silence.
 		name: "unknown_json_tag_options",
 		schema: `package main
 
@@ -1070,27 +964,17 @@ type Root struct {
 	E string "json:\"-\""
 }
 `,
-		// The field labels are the load-bearing half of these assertions: the
-		// options lightning does act on, and the one it accepts in silence, must
-		// draw no diagnostic at all.
+		// The options lightning acts on or accepts must draw no diagnostic.
 		wantWarn:   []string{`"nocpy"`, "field A", `"string"`, "field C"},
 		wantNoWarn: []string{"omitempty", "field B", "field D", "field E"},
 	},
 	{
-		// A2. A json tag name encoding/json's isValidTag rejects (it allows
-		// letters, digits and one punctuation set; a quote, backslash or control
-		// byte is out) makes the stdlib discard the WHOLE tag and key the field by
-		// its Go field name. lightning has no such rule, so the two disagree in
-		// both directions with no error on either side: lightning answers to a key
-		// the stdlib never looks for, and not to the field name it falls back to.
-		// Warned rather than rejected (that would fail a schema decoding correctly
-		// today) and rather than adopting the fallback (that would silently change
-		// which key an existing decoder answers to) — the ",string" precedent.
+		// encoding/json does not use a tag name its tag rule rejects, while lightning
+		// matches every name as written. The generator warns; it neither fails nor
+		// adopts the stdlib's fallback, which would change the keys an existing decoder
+		// answers to. The probe shows the divergence in both directions.
 		//
-		// The probe is the divergence itself, both directions, through the
-		// methodless twin. '|' is deliberately in the schema as a NON-case: it is
-		// in the stdlib's allowed set, so lightning's alternate names draw no
-		// warning even though the stdlib reads them as one long key.
+		// '|' is a valid tag character, so alternate names draw no warning.
 		name: "invalid_json_tag_names",
 		schema: `package main
 
@@ -1144,13 +1028,8 @@ func main() {
 		wantNoWarn: []string{"field OK", "field Alt", "field Sp"},
 	},
 	{
-		// The README used to say that embedding a type from another package "is
-		// decoded as a single named field instead of being flattened". It is not:
-		// only the three selector types the generator knows decode at all, and
-		// anything else fails the run — which is the right failure mode (silently
-		// decoding an opaque foreign type would be worse) but was documented as
-		// the opposite. Pinned here so the doc and the behavior cannot drift apart
-		// again; the known-selector half is pinned by the sibling case below.
+		// Without a reader option, only the foreign types the generator knows decode
+		// when embedded; the next case covers those.
 		name: "foreign_embedded_type_is_an_error",
 		schema: `package main
 
@@ -1164,12 +1043,9 @@ type Root struct {
 		wantErr: "unsupported type strings.Builder",
 	},
 	{
-		// The exception the README sentence was reaching for: the three selector
-		// types the generator does know decode as named fields when embedded,
-		// keyed by the type name (encoding/json keys them the same way, and for
-		// time.Time and json.RawMessage then hands the whole document to the
-		// promoted UnmarshalJSON — see conformance's
-		// TestEmbeddedUnmarshalerDivergesFromStdlib).
+		// The foreign types the generator knows decode as fields named after the type.
+		// For where encoding/json differs, see conformance's
+		// TestEmbeddedUnmarshalerDivergesFromStdlib.
 		name: "known_selector_embeds_decode_as_named_fields",
 		schema: `package main
 
@@ -1209,10 +1085,8 @@ func main() {
 		want: "2021-01-02 12 7\n{\"z\":1} 8\n",
 	},
 	{
-		// D1. Directive validation only looked at comments the parser had
-		// attached to a type declaration, so a blank line between the directive
-		// and its type — or a directive stranded above the package clause —
-		// silently disabled both the directive and the typo check.
+		// A directive separated from its type by a blank line, or above the package
+		// clause, has no effect and must be reported.
 		name: "detached_directives",
 		schema: `//lightning:destructive
 package main
@@ -1244,7 +1118,6 @@ type Root struct {
 		wantWarn: []string{"//lightning:arna"},
 	},
 	{
-		// The attached typo stays a hard error, as the 2026-08 pass made it.
 		name: "unknown_directive_is_an_error",
 		schema: `package main
 
@@ -1267,8 +1140,7 @@ type Root struct {
 		wantErr: `json name "x" is mapped more than once`,
 	},
 	{
-		// The ordinary schema: every supported field shape in one type, so a
-		// change that breaks any of them fails to compile here.
+		// Every ordinary field shape in one type.
 		name: "kitchen_sink",
 		schema: `package main
 
@@ -1359,8 +1231,7 @@ type ByteBlob []byte
 `,
 	},
 	{
-		// One root per directive, each reaching a shape the directive actually
-		// changes, so all four variants are compiled.
+		// Each root reaches a shape its directive changes.
 		name: "directives",
 		schema: `package main
 
@@ -1389,8 +1260,8 @@ type ArenaDoc struct {
 		wantNoWarn: []string{"no effect"},
 	},
 	{
-		// Recursive and mutually recursive schemas: their decoders thread the
-		// depth counter, so every signature and call site has to agree.
+		// The decoders thread the depth counter, so every signature and call site must
+		// agree.
 		name: "recursive_types",
 		schema: `package main
 
@@ -1415,13 +1286,9 @@ type Ring2 struct {
 `,
 	},
 	{
-		// Cycles through named slice and map types, with no struct on them:
-		// the slice, array and map decoders that step into such a type count
-		// its levels (elemCountsLevel). The guard has to agree with every
-		// variant a root can select — the arena parameter, the compact,
-		// destructive and strict suffixes, a lax field's wrapper in between —
-		// so each one decodes a document far past unstable.MaxDepth here and
-		// must return ErrMaxDepth rather than recurse until the stack runs out.
+		// Cycles through no struct, where the container decoders count the levels
+		// (elemCountsLevel). The guard must work with every variant a root can select:
+		// arena, compact, destructive, strict, and a lax field's wrapper.
 		name: "named_container_cycles_in_every_variant",
 		schema: `package main
 
@@ -1493,13 +1360,8 @@ func main() {
 		want: "List true\nPairs true\nCMap true\nAHolder true\nDHolder true\nSHolder true\n",
 	},
 	{
-		// H2a. The collect loop switched on ts.Type and never looked at
-		// ts.TypeParams, so a generic declaration was collected like any other
-		// root: generator exits 0, then "cannot use generic type Root[T any]
-		// without instantiation". Warned and skipped rather than failed — a
-		// schema file may hold a generic helper that was never meant as a root.
-		// Here it is the only type, so the "nothing to generate" error fires,
-		// which is also the assertion that the skip really happened.
+		// A generic type is skipped with a warning. It is the only type here, so the
+		// "no top-level types" error confirms the skip.
 		name: "generic_struct_root_is_skipped",
 		schema: `package main
 
@@ -1520,8 +1382,7 @@ type Root[T any] []int
 		wantWarn: []string{"generic type Root", "type parameters"},
 	},
 	{
-		// H2b. ts.Assign went unread too, so an alias TypeSpec was collected as
-		// a defined type and got a method: "invalid receiver type *Root".
+		// An alias is skipped with a warning: it cannot be given a method.
 		name: "alias_to_struct_root_is_skipped",
 		schema: `package main
 
@@ -1542,9 +1403,7 @@ type Root = []int
 		wantWarn: []string{"type alias Root", "defined type"},
 	},
 	{
-		// The skips are per declaration, not per file: a generic helper and a
-		// compat alias alongside a real root leave the root generating (and
-		// compiling) exactly as it would alone.
+		// The skips are per declaration, not per file.
 		name: "generic_and_alias_beside_a_real_root",
 		schema: `package main
 
@@ -1561,12 +1420,7 @@ type Root struct {
 		wantWarn: []string{"generic type Pair", "type alias Legacy"},
 	},
 	{
-		// Skipping an alias must not cost it the one thing it CAN do. `type
-		// Legacy = struct{...}` is not a defined type, so no method attaches to
-		// it — but a decoder taking a *Legacy is legal, and such an alias
-		// already decoded as a field type; the collect loop keeps it resolvable
-		// (registered, but not a root) so this generates the same decoder it
-		// always did.
+		// An alias gets no method but must still resolve as a field type.
 		name: "alias_to_struct_still_decodes_as_a_field",
 		schema: `package main
 
@@ -1595,10 +1449,8 @@ func main() {
 		wantWarn: []string{"type alias Legacy"},
 	},
 	{
-		// H2c. Every *ast.InterfaceType routed to the any decoder, so a field
-		// whose type has a method assigned an `any` to it: exits 0, does not
-		// compile. The test is on the interface's CONTENT — interface{ any } is
-		// still `any` and must keep working (the case below).
+		// An any cannot be assigned to an interface with methods. interface{ any } has
+		// none and is accepted; see the next case.
 		name: "interface_with_method_is_rejected",
 		schema: `package main
 
@@ -1619,9 +1471,7 @@ type Root struct {
 		wantErr: "unsupported type interface{ error } for v.E",
 	},
 	{
-		// The spellings of `any` that must keep decoding, in every position the
-		// walk reaches an interface through: a field, a slice element, a map
-		// value, a pointee and a lax field.
+		// The spellings of any, in every position an interface can be reached through.
 		name: "empty_interface_spellings_decode",
 		schema: `package main
 
@@ -1653,13 +1503,8 @@ func main() {
 		want: "1 x true <nil> [1 2] map[k:3] 4 [5]\n",
 	},
 	{
-		// H2d. The generated bodies declare their own parameters and locals
-		// around the schema's type names, so a type named `data` was captured by
-		// the []byte parameter ("data (parameter) is not a type", "cannot use
-		// new(data) (value of type *[]byte)") — again exiting 0 on a package
-		// that does not compile. Reported as an error naming the type instead;
-		// renaming the generated locals would have churned every committed
-		// generated file for nothing.
+		// The generated decoders' parameters and locals would capture a type of the
+		// same name, so such names are rejected.
 		name: "schema_type_named_like_a_generated_local",
 		schema: `package main
 
@@ -1675,11 +1520,8 @@ type Root struct {
 		wantErr: `type name "data" collides with an identifier used by the generated code`,
 	},
 	{
-		// Rejected even where this particular schema would have compiled: a
-		// lone `data` root happens to name the type only in signatures, where
-		// the parameter is not yet in scope. The set is a property of the name,
-		// not of how far a given schema gets — which is what makes it
-		// maintainable.
+		// Rejected even though this schema would compile: the reserved set depends on
+		// the name alone.
 		name: "schema_type_named_data_alone",
 		schema: `package main
 
@@ -1690,8 +1532,7 @@ type data struct {
 		wantErr: `type name "data" collides with an identifier used by the generated code`,
 	},
 	{
-		// The import-name half: a package-level `unstable` and the scanner
-		// import cannot coexist ("unstable already declared through import").
+		// A package-level `unstable` cannot coexist with the import.
 		name: "schema_type_named_like_the_scanner_import",
 		schema: `package main
 
@@ -1706,10 +1547,9 @@ type Root struct {
 		wantErr: `type name "unstable" collides with an identifier used by the generated code`,
 	},
 	{
-		// And the predeclared-identifier half: a package-level `max` shadows the
-		// builtin the un-presized slice's capacity hint calls. The element nests
-		// a slice so slicePresize declines to count it, which is what selects
-		// that hint.
+		// A package-level `max` shadows the builtin in the capacity hint of a slice
+		// that is not presized. The element nests a slice so that slicePresize declines
+		// to count it.
 		name: "schema_type_named_like_a_builtin",
 		schema: `package main
 
@@ -1724,15 +1564,9 @@ type Root struct {
 		wantErr: `type name "max" collides with an identifier used by the generated code`,
 	},
 	{
-		// M4. `referenced` marks both members of a mutually recursive pair, so
-		// both were skipped as "nested in another type" and the pair got NO
-		// method and no decoder at all — silently, exit 0. The old rescue (emit
-		// everything when every type is referenced) only fired when the cycle
-		// was the whole file, so one unrelated type alongside brought the hole
-		// back. The fixpoint promotes the whole strongly-connected component of
-		// a cycle no emitted type enters, so BOTH members are decodable however
-		// the file is ordered; the probe checks that, decodes, and checks the
-		// depth bound still applies to the cycle.
+		// Each member is referenced by the other, so neither is an entry type by
+		// itself. Every member of a cycle that no emitted type reaches gets a method,
+		// whatever else is in the file.
 		name: "mutually_recursive_pair_beside_another_type",
 		schema: `package main
 
@@ -1788,11 +1622,7 @@ func main() {
 		want: "7 a 2 deep 5 z\ntrue\n",
 	},
 	{
-		// The degenerate file the old special case existed for: a cycle with
-		// nothing else in the file. It keeps working through the general rule,
-		// and keeps its per-member methods — promoting the SCC rather than one
-		// member is what makes the general rule a superset of the special case
-		// it replaced, instead of a silent downgrade on upgrade.
+		// A cycle with nothing else in the file.
 		name: "mutually_recursive_pair_alone",
 		schema: `package main
 
@@ -1826,12 +1656,8 @@ func main() {
 		want: "a 2 true true\n",
 	},
 	{
-		// A record hanging off a cycle stays nested. This is the case the SCC
-		// rule has to get right BY CONSTRUCTION: Leaf is reachable from the
-		// cycle but does not reach back into it, so it is outside the component
-		// and keeps only an internal decoder — where promoting the whole
-		// uncovered set would have handed it a method and pulled a
-		// `type leafStd Leaf` reflection baseline into the generated decoder.
+		// Leaf is reachable from the cycle but does not reach back, so it is outside
+		// the component and gets no method.
 		name: "type_below_a_cycle_stays_nested",
 		schema: `package main
 
@@ -1873,14 +1699,8 @@ func main() {
 		want: "3 4 true true false\n",
 	},
 	{
-		// The same shape with the hanging record declared FIRST, which is the
-		// order that broke: with no entry type in the file nothing is covered
-		// on the first round, so scanning for the first uncovered type in
-		// source order picked Leaf — whose component is itself — and handed it
-		// a method, where declaring it last left it covered and nested.
-		// Requiring the candidate's component to be a SOURCE of the uncovered
-		// subgraph is what makes the two orders agree. Keep both cases: they
-		// differ only in declaration order and must produce the same answer.
+		// The previous case with Leaf declared first: the result must not depend on
+		// declaration order.
 		name: "type_below_a_cycle_stays_nested_declared_first",
 		schema: `package main
 
@@ -1918,8 +1738,6 @@ func main() {
 		want: "3 4 true true false\n",
 	},
 	{
-		// A cycle longer than two: every member is mutually reachable with
-		// every other, so the component is all three and each gets a method.
 		name: "three_member_cycle",
 		schema: `package main
 
@@ -1959,9 +1777,7 @@ func main() {
 		want: "1 2 3 true true true\n",
 	},
 	{
-		// Two disjoint entryless cycles in one file: the fixpoint has to
-		// promote a component, recompute, and find the second one still
-		// uncovered. All four members end up decodable.
+		// Promoting one cycle must leave the other still to be found.
 		name: "two_disjoint_cycles",
 		schema: `package main
 
@@ -2003,10 +1819,8 @@ func main() {
 		want: "true true true true true\n",
 	},
 	{
-		// A decode-and-compare over the ordinary field shapes, against the
-		// methodless twin. Deliberately avoids the two places lightning is
-		// documented to differ from encoding/json (an empty JSON array yields a
-		// nil slice, key matching is case-sensitive).
+		// Avoids documented differences from encoding/json: an empty array yields a nil
+		// slice, and key matching is case-sensitive.
 		name: "stdlib_parity_decode",
 		schema: `package main
 
@@ -2074,16 +1888,10 @@ func main() {
 	},
 }
 
-// tagProbeStd mirrors invalid_json_tag_names' Root for the three names whose
-// treatment by encoding/json depends on the toolchain, so the probe's stdlib
-// columns are computed by the encoding/json the test runs against rather than
-// pinned to one version: through Go 1.26 an invalid name made the stdlib
-// discard the whole tag and key the field by its Go name; the json/v2-backed
-// decoder of Go 1.27 ignores a field whose name holds a quote or backslash
-// (neither key matches it) and accepts the newline name as written. The
-// lightning columns are fixed — it matches every name as written — and the
-// divergence itself is still required: if the stdlib ever matched all three
-// tag names too, the want string says so and the case fails.
+// tagProbeStd mirrors the Root of invalid_json_tag_names for the names whose treatment
+// depends on the toolchain, so the stdlib's answer is computed at run time: through Go
+// 1.26 it discards an invalid tag and uses the field name; Go 1.27 ignores a field
+// whose name holds a quote or backslash, and accepts the newline name as written.
 type tagProbeStd struct {
 	Q  int `json:"a\"b"` //nolint:staticcheck // deliberately a name encoding/json's tag rule rejects
 	BS int `json:"a\\b"` //nolint:staticcheck // deliberately a name encoding/json's tag rule rejects
@@ -2154,7 +1962,7 @@ func TestGenerate(t *testing.T) {
 				}
 			}
 			if c.wantErr != "" {
-				return // a failed run writes no decoder; nothing to compile
+				return
 			}
 			if c.wantMethods != nil {
 				var got []string
@@ -2193,28 +2001,13 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
-// unmarshalerRe finds the receiver type of each generated UnmarshalJSON method,
-// which is the observable form of entryTypes' decision: a type with a method is
-// a root, a type with only an internal decoder is nested inside one.
+// unmarshalerRe finds the types given an UnmarshalJSON, which shows what entryTypes
+// decided.
 var unmarshalerRe = regexp.MustCompile(`func \(v \*(\w+)\) UnmarshalJSON`)
 
-// TestEntryTypesOrderIndependent is a property test over declaration order: the
-// set of types that receive an UnmarshalJSON must not depend on the order the
-// types are declared in.
-//
-// It exists because the table above cannot see this class of bug. Each case
-// there fixes one order, so a rule that picks its answer by source position
-// passes every one of them and still moves a method when a user reorders two
-// declarations. That is exactly what happened: an earlier fixpoint took the
-// first UNCOVERED type in source order as its promotion candidate, which is
-// correct whenever the file has an entry type (the hanger-on is covered before
-// the scan reaches it) and wrong when it has none — a record hanging off a
-// cycle, declared before that cycle, was promoted and given a method, pulling a
-// `type recordStd Record` reflection baseline into the generated decoder.
-//
-// Only the generator runs here, not the compiler: the property is about which
-// methods are emitted, and skipping the per-permutation `go build` is what
-// makes exhausting 5! orders cheap.
+// TestEntryTypesOrderIndependent checks that which types get an UnmarshalJSON does not
+// depend on declaration order, which the table above cannot see because each case fixes
+// one. It only generates: compiling every permutation would be slow.
 func TestEntryTypesOrderIndependent(t *testing.T) {
 	t.Parallel()
 
@@ -2248,10 +2041,8 @@ func TestEntryTypesOrderIndependent(t *testing.T) {
 	cases := []struct {
 		name  string
 		decls []string
-		// want is the set of types that must get an UnmarshalJSON, in every
-		// declaration order. The hangers-on (Leaf, Hang) are deliberately
-		// absent: reachable from a cycle, never reaching back into it, so they
-		// belong to no source component and stay nested.
+		// want omits Leaf and Hang, which are reachable from a cycle but do not reach
+		// back into it.
 		want []string
 	}{
 		{
@@ -2293,9 +2084,7 @@ func TestEntryTypesOrderIndependent(t *testing.T) {
 	}
 }
 
-// permutations returns every ordering of in. The inputs are a handful of type
-// declarations, so the factorial blowup is bounded by the caller's shapes (6 and
-// 120 orders); anything larger should sample instead.
+// permutations returns every ordering of in, so keep in small.
 func permutations(in []string) [][]string {
 	if len(in) <= 1 {
 		return [][]string{slices.Clone(in)}
@@ -2312,11 +2101,9 @@ func permutations(in []string) [][]string {
 	return out
 }
 
-// probeGoMod builds the throwaway module's go.mod from the repo's own: the
-// generated code is compiled against THIS working tree (a filesystem replace, so
-// no network and no version skew), and carrying the repo's requirements over
-// keeps the probe building when they change — pkg/unstable's SIMD dispatch pulls
-// in golang.org/x/sys, which module-graph pruning makes the probe declare too.
+// probeGoMod derives the throwaway module's go.mod from the repo's, replacing lightning
+// with this working tree. It keeps the repo's requirements because module-graph pruning
+// makes the probe declare pkg/unstable's dependencies itself.
 func probeGoMod(t *testing.T, repo string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(repo, "go.mod"))
@@ -2336,8 +2123,6 @@ func probeGoMod(t *testing.T, repo string) string {
 	return out.String()
 }
 
-// lightningMod is this module's path, the one the generated code imports
-// pkg/unstable from.
 const lightningMod = "github.com/JohanLindvall/lightning"
 
 func writeFile(t *testing.T, dir, name, content string) {
@@ -2359,10 +2144,9 @@ func readFile(t *testing.T, dir, name string) string {
 	return string(b)
 }
 
-// goTool runs the go command in dir with the network switched off: everything
-// the probe needs is either in this working tree or already in the module cache
-// (the repo builds), so a proxy fetch would mean the probe module is wrong, and
-// failing loudly beats hanging.
+// goTool runs the go command in dir with the network off. Everything the probe needs is
+// in the working tree or the module cache, so a fetch would mean the probe module is
+// wrong.
 func goTool(dir string, args ...string) (string, error) {
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
@@ -2377,14 +2161,12 @@ func goTool(dir string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// TestExampleDecoderIsCurrent keeps the committed example/event_unmarshal.go in
-// step with the generator. That file is the README's live demo — it runs on
-// pkg.go.dev, where nothing can be generated — so a generator change that alters
-// its output has to regenerate it: cd example && go generate.
+// TestExampleDecoderIsCurrent checks the committed example/event_unmarshal.go against
+// the generator. It is committed because pkg.go.dev, which runs the example, cannot
+// generate it.
 //
-// It is regenerated the way go generate runs it, from the package directory with
-// the input named event.go, into a copy of the package under the same module
-// path, so the header and the generated function names match byte for byte.
+// The copy keeps the module path, directory and input name go generate sees, since the
+// header and function names depend on them.
 func TestExampleDecoderIsCurrent(t *testing.T) {
 	goMod, err := os.ReadFile("go.mod")
 	if err != nil {

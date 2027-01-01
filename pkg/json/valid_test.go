@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// validSeeds covers each rule Valid enforces, on both sides of the line. They
-// double as the mutation base for the differential tests below.
+// validSeeds covers both sides of each rule Valid enforces, and seeds the mutation tests.
 var validSeeds = []string{
 	// well-formed
 	`{}`, `[]`, `null`, `true`, `false`, `0`, `-0`, `1`, `1.5`, `1e5`, `1E5`,
@@ -18,8 +17,7 @@ var validSeeds = []string{
 	`" "`, `"\uD800"`, `"￿"`, `"😀"`, `{"a":1}`, `{"":0}`,
 	`{"a":1,"b":2}`, `[1,2,3]`, `[[[]]]`, `{"a":{"b":[1,{"c":null}]}}`,
 	`  {  "a"  :  1  }  `, "\n\t[1,\r2]\n", `[{"a":[]},{"b":{}}]`, `{"a":1,"a":2}`,
-	// Accepted by lightning's scanners though encoding/json rejects them; see
-	// TestValidDivergesFromStdlib for the explicit list and the reasons.
+	// Accepted here but not by encoding/json; see TestValidDivergesFromStdlib.
 	`01`, `00`, `-01`, `.5`, `5.`, `1.`, `+1`, `[0123]`, "\"\t\"", "\"\x00\"",
 
 	// malformed
@@ -32,10 +30,7 @@ var validSeeds = []string{
 	`"a"x`, `NaN`, `Infinity`,
 }
 
-// mutateSeeds calls check on every seed plus per byte-level mutations of it —
-// substitute, insert, delete and truncate — over an alphabet of the bytes that
-// matter to the grammar. This is what catches an off-by-one in the number or
-// escape handling.
+// mutateSeeds calls check on every seed and per byte-level mutations of each.
 func mutateSeeds(per int, check func(string)) {
 	alphabet := []byte("{}[]\":,\\0123456789.eE+-truefalsn \t\n\r\x00\x1f/uxZ\xff")
 	rng := rand.New(rand.NewSource(1))
@@ -69,18 +64,9 @@ func mutateSeeds(per int, check func(string)) {
 	}
 }
 
-// TestValidMatchesDecodeAny is the contract Valid promises: it accepts exactly the
-// documents DecodeAny accepts. DecodeAny is the reference because Valid is built on
-// the same readers, so the two can be held to a genuine equivalence.
-//
-// It is only that. Sharing the scanners with a generated UnmarshalJSON does not make
-// this test say anything about one: the schema adds strictness Valid has no view of,
-// and the generated decoder is looser both where it skips (unknown fields take
-// SkipValue's bracket balancing) and where it reads (the integer readers accept
-// "1.2.3" as 1, which Valid rejects). An audit found the earlier wording here —
-// that a divergence would mean "Valid lying about whether a decode will succeed" —
-// asserting an equivalence nothing tests; Valid's own doc comment now states both
-// directions.
+// TestValidMatchesDecodeAny is Valid's contract: it accepts exactly what DecodeAny accepts.
+// It says nothing of a generated UnmarshalJSON, which can be stricter (the schema) or looser
+// (skipped fields, integer tails).
 func TestValidMatchesDecodeAny(t *testing.T) {
 	mutateSeeds(400, func(s string) {
 		_, err := DecodeAny([]byte(s))
@@ -90,10 +76,7 @@ func TestValidMatchesDecodeAny(t *testing.T) {
 	})
 }
 
-// TestValidDivergesFromStdlib pins the places Valid deliberately disagrees with
-// encoding/json.Valid, so a change on either side surfaces as a failure rather than
-// a silent shift. Each case follows from the decoder's scanners being tuned for
-// input already known to be JSON — see Valid's doc comment.
+// TestValidDivergesFromStdlib pins where Valid deliberately disagrees with encoding/json.
 func TestValidDivergesFromStdlib(t *testing.T) {
 	for _, tc := range []struct {
 		doc  string
@@ -124,9 +107,7 @@ func TestValidDivergesFromStdlib(t *testing.T) {
 	}
 }
 
-// TestValidRejectsDeepNesting locks the depth bound. Without it these inputs
-// recursed per level and a Go stack overflow is fatal — recover cannot catch it —
-// so hostile input took the process down instead of being reported.
+// TestValidRejectsDeepNesting pins the depth bound; a Go stack overflow cannot be recovered.
 func TestValidRejectsDeepNesting(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -150,8 +131,6 @@ func TestValidRejectsDeepNesting(t *testing.T) {
 	}
 }
 
-// TestValidZeroAlloc locks the property that motivated the rewrite: Valid checks
-// the document in place instead of building (and discarding) the decoded value.
 func TestValidZeroAlloc(t *testing.T) {
 	doc := []byte(`{"a":[1,2,3,{"b":"x\ny","c":[true,false,null]}],"d":1.5e10}`)
 	if !Valid(doc) {
@@ -166,8 +145,6 @@ func TestValidZeroAlloc(t *testing.T) {
 	}
 }
 
-// FuzzValidMatchesDecodeAny is TestValidMatchesDecodeAny driven by the native
-// fuzzer, so the corpus grows past the hand-written mutations.
 func FuzzValidMatchesDecodeAny(f *testing.F) {
 	for _, s := range validSeeds {
 		f.Add([]byte(s))
@@ -196,9 +173,8 @@ func BenchmarkValid(b *testing.B) {
 	}
 }
 
-// TestErrMaxDepthReExported checks the sentinel and the bound are reachable from
-// this package, so a caller can match the error and reason about the limit without
-// importing pkg/unstable — which the package doc tells them not to do.
+// TestErrMaxDepthReExported checks that the sentinel and the bound are usable without
+// importing pkg/unstable.
 func TestErrMaxDepthReExported(t *testing.T) {
 	doc := []byte(strings.Repeat("[", MaxDepth+1) + strings.Repeat("]", MaxDepth+1))
 	if _, err := DecodeAny(doc); !errors.Is(err, ErrMaxDepth) {

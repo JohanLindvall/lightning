@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// skipWSRunOracle is the byte-at-a-time definition SkipWSRun must match exactly.
 func skipWSRunOracle(data []byte, i int) int {
 	for i < len(data) && data[i] <= ' ' {
 		i++
@@ -13,11 +12,8 @@ func skipWSRunOracle(data []byte, i int) int {
 	return i
 }
 
-// TestSkipWSRunMatchesOracle is the guard on the all-spaces equality fast path: the
-// word-at-a-time SWAR (and the one-compare shortcut in front of it) must agree with
-// the byte loop for every input, not merely for well-formed indentation. The
-// shortcut is only a *sufficient* test for eight spaces, so a divergence here would
-// mean the exact classify behind it is being skipped wrongly.
+// TestSkipWSRunMatchesOracle holds the SWAR loop and its all-spaces shortcut to the byte loop
+// on every input. The shortcut is only a sufficient test.
 func TestSkipWSRunMatchesOracle(t *testing.T) {
 	check := func(data []byte, i int) {
 		t.Helper()
@@ -26,9 +22,7 @@ func TestSkipWSRunMatchesOracle(t *testing.T) {
 		}
 	}
 
-	// Exhaustive: every byte value, at every offset of a spaces-filled buffer, for
-	// every start offset — this covers each lane of the word and the boundary
-	// between the word loop and the scalar tail.
+	// Every byte value at every offset and start covers each lane and the scalar tail.
 	for b := 0; b < 256; b++ {
 		for pos := 0; pos < 24; pos++ {
 			buf := make([]byte, 24)
@@ -42,8 +36,7 @@ func TestSkipWSRunMatchesOracle(t *testing.T) {
 		}
 	}
 
-	// Every whitespace byte as filler, so the fast path is exercised both when it
-	// hits (spaces) and when it cannot (tabs, newlines, NUL).
+	// Fillers for which the shortcut hits (spaces) and cannot (the rest).
 	for _, fill := range []byte{' ', '\t', '\n', '\r', 0x00, 0x1f} {
 		for n := 0; n <= 40; n++ {
 			buf := make([]byte, n)
@@ -53,13 +46,11 @@ func TestSkipWSRunMatchesOracle(t *testing.T) {
 			for start := 0; start <= n; start++ {
 				check(buf, start)
 			}
-			// ...and terminated by a structural byte.
 			check(append(buf, '{'), 0)
 			check(append(buf, 0x80), 0) // >= 0x80: must NOT count as whitespace
 		}
 	}
 
-	// Random mixtures of whitespace, high bytes and structural bytes.
 	alphabet := []byte{' ', ' ', ' ', ' ', '\t', '\n', '\r', 0x00, 0x1f, 0x20, 0x21,
 		'{', '}', '"', ',', 0x7f, 0x80, 0xff, 'a'}
 	rng := rand.New(rand.NewSource(7))
@@ -74,7 +65,6 @@ func TestSkipWSRunMatchesOracle(t *testing.T) {
 	}
 }
 
-// FuzzSkipWSRunMatchesOracle keeps the same contract under the native fuzzer.
 func FuzzSkipWSRunMatchesOracle(f *testing.F) {
 	f.Add([]byte("        {"), 0)
 	f.Add([]byte("\n\t\t\t\t\t\t\t\t\t\t\"a\""), 1)
