@@ -165,12 +165,12 @@ parsed:
 	IMUL3Q  $100000000, CX, CX \
 	ADDQ    DX, CX // the mantissa, below 10^19
 
-// LONGGATHER2 gathers the digits of a 16- to 19-digit number (AX = L1, R9 = L1+L2, CX =
+// LONGGATHER gathers the digits of a 16- to 19-digit number (AX = L1, R9 = L1+L2, CX =
 // s, DX = e) into lanes 0-23 of Y12, the layout LONGFOLD takes. VPSHUFB cannot cross ymm
 // lanes, and need not: output lanes 0-15 lie in the sixteen bytes at the first digit and
 // lanes 16-23 in the sixteen ending at the number's end. Both loads stay inside the
 // window's 80 bytes.
-#define LONGGATHER2 \
+#define LONGGATHER \
 	LEAQ    (R9)(AX*4), AX \
 	SHLQ    $5, AX \ // the control: 32 bytes at 24928+32*(4*L1+L1+L2)
 	VMOVDQU (SI)(CX*1), X13 \ // the sixteen bytes at the first digit
@@ -178,18 +178,23 @@ parsed:
 	VPSUBB  Y4, Y13, Y13 \
 	VPSHUFB 24928(R15)(AX*1), Y13, Y12
 
-// LONGTAIL2 converts the mantissa in CX and stores it at out[R10], incrementing R10 and
-// falling through to done: R14 = L2, DI = the sign, out[R10] in bounds. It is LONGCONV's
-// conversion plus eiselLemire64's low-word refinement, so it declines only where
-// eiselLemire64 does (still ambiguous after refining, or exactly halfway).
+// LONGTAIL converts the mantissa in CX and stores it at out[R10], incrementing R10 and
+// falling through to done: R14 = L2, DI = the sign, out[R10] in bounds. Below 2^53 the
+// conversion is Clinger's. Above it is eiselLemire64's with its low-word refinement, and
+// declines only where that does (still ambiguous after refining, or exactly halfway).
+//
+// eiselLemire64's two range tests are left out: a mantissa of 2^53 or more over at most
+// 10^18 is at least 2^-7 and below 2^64, far from subnormal and infinity. Rounding up to
+// 2^53 needs no test either: the result is the mantissa plus (retExp2 - 1) << 52, so the
+// carry lands in the exponent field and gives 2^52 at retExp2 + 1.
 //
 // The refinement is out of line so that the common path falls through, and keeps xLo and
-// xHi in X14 and X15. R9 carries the exponent. Clobbers AX, CX, DX, DI, R14, X13-X15.
-#define LONGTAIL2(el, norefine, round, refine, refine0, decline, done) \
+// xHi in X2 and X3. R9 carries the exponent. Clobbers AX, CX, DX, DI, R14, X2, X3, X13.
+#define LONGTAIL(el, norefine, round, refine, refine0, decline, done) \
 	MOVQ    CX, AX \
 	SHRQ    $53, AX \
 	JNZ     el \
-	VCVTSI2SDQ CX, X13, X13 \ // below 2^53: Clinger, as in LONGCONV
+	VCVTSI2SDQ CX, X13, X13 \ // below 2^53
 	SHLQ    $5, DI \
 	ADDQ    R14, DI \
 	VDIVSD  4096(R15)(DI*8), X13, X13 \
@@ -199,17 +204,17 @@ parsed:
 refine: \
 	BTL     $8, DX \
 	JCC     norefine \ // the low byte is all ones, bit 8 is not
-	VMOVQ   AX, X14 \
+	VMOVQ   AX, X2 \
 	ADDQ    CX, AX \ // CF: xLo + man wraps
 	JCC     refine0 \
-	VMOVQ   DX, X15 \
+	VMOVQ   DX, X3 \
 	MOVQ    25408(R15)(R14*8), AX \ // the low word of 10^-L2
 	MULQ    CX \ // DX:AX = yHi:yLo
 	ADDQ    CX, AX \ // CF: yLo + man wraps
 	SETCS   R14 \
-	VMOVQ   X14, AX \
+	VMOVQ   X2, AX \
 	ADDQ    DX, AX \ // mergedLo = xLo + yHi
-	VMOVQ   X15, DX \
+	VMOVQ   X3, DX \
 	ADCQ    $0, DX \ // mergedHi
 	CMPB    DX, $0xFF \
 	JNE     norefine \
@@ -221,7 +226,7 @@ refine: \
 	JNZ     decline \ // still ambiguous: eiselLemire64 declines too
 	JMP     norefine \
 refine0: \
-	VMOVQ   X14, AX \
+	VMOVQ   X2, AX \
 	JMP     norefine \
 el: \
 	BSRQ    CX, AX \
@@ -273,7 +278,6 @@ round: \
 // Registers: SI the window, CX the cursor, R8 out, R10 values written, R11/R12/R13 the
 // window masks, R15 floatRunTab, BX the delimiter, AX/DX/DI/R14 the element's measures,
 // R9 L1+L2 and then the exponent. Y4-Y10 and X11 hold the constants.
-// Y4-Y10 and X11 hold the constants.
 TEXT ·parseFloatRunAVX2(SB), NOSPLIT, $0-80
 	MOVBLZX ·useFloatRunVBMI(SB), AX
 	TESTL   AX, AX
@@ -303,9 +307,7 @@ window:
 	VMOVDQU (SI), Y0
 	VMOVDQU 32(SI), Y1
 	CLASSIFY
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
+	TESTQ   R12, R12
 	JZ      noComma
 
 elem:
@@ -326,11 +328,11 @@ fold:
 	JNZ     elem
 
 noComma:
-	// No comma left in the window: step by 48 when the cursor is in the last 16 bytes.
+	// No comma left in the window: past lane 48, start the next one at the cursor.
 	// Otherwise a ']' after the cursor bounds the array's last element as a comma would,
 	// and without one the region runs past the window, which restarts at it.
 	CMPQ     CX, $48
-	JAE      step
+	JAE      advance
 	CLOSES
 	MOVQ     $-1, AX
 	SHLXQ    CX, AX, AX
@@ -392,9 +394,9 @@ long:
 	CMPQ    R9, $19
 	JA      stopElem                // 20 digits or more: the scalar loop's
 	MOVQ    CX, (R8)(R10*8)
-	LONGGATHER2
+	LONGGATHER
 	LONGFOLD
-	LONGTAIL2(el, norefine, round, refine, refine0, decline, converted)
+	LONGTAIL(el, norefine, round, refine, refine0, decline, converted)
 
 converted:
 	// A ',' continues the walk; the ']' ends the array.
@@ -415,6 +417,7 @@ restart:
 	ADDQ    AX, CX
 	TESTQ   CX, CX
 	JZ      stop
+advance:
 	ADDQ    CX, SI
 	XORL    CX, CX
 	JMP     window
@@ -422,11 +425,6 @@ restart:
 skipBlank:
 	ADDQ    $64, SI
 	XORL    CX, CX
-	JMP     window
-
-step:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
 	JMP     window
 
 decline:
@@ -451,519 +449,307 @@ toVBMI:
 	JMP     ·parseFloatRunVBMI(SB)
 
 
-// ---- The same walk as a check, for SkipValueStrict ------------------------------
+// ---- The number-array check, for SkipValueStrict --------------------------------
 
-// CHECK is LPARSE for the validation walks, without L2. The digit count needs no limit: a
-// number delimited inside a 64-byte window has fewer than 64 digits, so it cannot
-// overflow a float64.
-#define CHECK(bad, nofrac, checked) \
-	SHRXQ   CX, R13, AX           \
-	TZCNTQ  AX, AX                \
-	ADDQ    AX, CX                \
-	XORL    DI, DI                \
-	CMPB    (SI)(CX*1), $0x2d     \
-	SETEQ   DI                    \
-	ADDQ    DI, CX                \
-	SHRXQ   CX, R11, AX           \
-	TZCNTQ  AX, AX                \
-	TESTQ   AX, AX                \
-	JZ      bad                   \
-	LEAQ    (CX)(AX*1), DX        \
-	CMPB    (SI)(DX*1), $0x2e     \
-	JNE     nofrac                \
-	LEAQ    1(DX), AX             \
-	SHRXQ   AX, R11, AX           \
-	TZCNTQ  AX, AX                \
-	TESTQ   AX, AX                \
-	JZ      bad                   \
-	LEAQ    1(DX)(AX*1), DX       \
-nofrac:                           \
-checked:
+DATA vrDigit<>+0(SB)/8, $0xb0b0b0b0b0b0b0b0
+DATA vrDigit<>+8(SB)/8, $0xb0b0b0b0b0b0b0b0
+DATA vrDigit<>+16(SB)/8, $0xb0b0b0b0b0b0b0b0
+DATA vrDigit<>+24(SB)/8, $0xb0b0b0b0b0b0b0b0
+GLOBL vrDigit<>(SB), RODATA|NOPTR, $32
 
-// func validNumberRun(data []byte, i int) (p, closed int)
+DATA vrDigitMax<>+0(SB)/8, $0x8a8a8a8a8a8a8a8a
+DATA vrDigitMax<>+8(SB)/8, $0x8a8a8a8a8a8a8a8a
+DATA vrDigitMax<>+16(SB)/8, $0x8a8a8a8a8a8a8a8a
+DATA vrDigitMax<>+24(SB)/8, $0x8a8a8a8a8a8a8a8a
+GLOBL vrDigitMax<>(SB), RODATA|NOPTR, $32
+
+DATA vrMinus<>+0(SB)/8, $0x2d2d2d2d2d2d2d2d
+DATA vrMinus<>+8(SB)/8, $0x2d2d2d2d2d2d2d2d
+DATA vrMinus<>+16(SB)/8, $0x2d2d2d2d2d2d2d2d
+DATA vrMinus<>+24(SB)/8, $0x2d2d2d2d2d2d2d2d
+GLOBL vrMinus<>(SB), RODATA|NOPTR, $32
+
+DATA vrDot<>+0(SB)/8, $0x2e2e2e2e2e2e2e2e
+DATA vrDot<>+8(SB)/8, $0x2e2e2e2e2e2e2e2e
+DATA vrDot<>+16(SB)/8, $0x2e2e2e2e2e2e2e2e
+DATA vrDot<>+24(SB)/8, $0x2e2e2e2e2e2e2e2e
+GLOBL vrDot<>(SB), RODATA|NOPTR, $32
+
+DATA vrOpen<>+0(SB)/8, $0x5b5b5b5b5b5b5b5b
+DATA vrOpen<>+8(SB)/8, $0x5b5b5b5b5b5b5b5b
+DATA vrOpen<>+16(SB)/8, $0x5b5b5b5b5b5b5b5b
+DATA vrOpen<>+24(SB)/8, $0x5b5b5b5b5b5b5b5b
+GLOBL vrOpen<>(SB), RODATA|NOPTR, $32
+
+// func validRunAVX2(data []byte, i int) (p, closed int)
 //
-// parseFloatRunAVX2's window walk as a check, for SkipValueStrict: it passes over "ws* -?
-// digits (. digits)? ws* ','" elements from data[i:], and the array's last element when a
-// ']' ends it (closed = 1, p at the ']'). Otherwise p is where the scalar walk resumes:
-// the start of the first element region it did not take (its '-' included), a place in
-// that region's leading whitespace, or just past the last comma it passed. It stops when
-// fewer than 64 bytes remain.
+// Passes over an array of plain decimals, -?digits(.digits)?, and of points, flat arrays of
+// them, from the element at data[i:]. closed = 1 with p at the array's ']'. Otherwise p is
+// where the scalar walk resumes, i or just past one of the array's own commas: at the first
+// element of any other shape, or when fewer than 64 bytes are left. Points nest one level
+// below the array, so the caller runs it only below MaxDepth.
 //
-// Registers: SI the window, CX the cursor, R11/R12/R13 the window masks, BX the
-// delimiter, AX/DX/DI temporaries; Y4-Y7 the constants.
-TEXT ·validNumberRun(SB), NOSPLIT, $0-48
-	MOVBLZX ·useValid512(SB), AX
-	TESTL   AX, AX
-	JNZ     to512
-	MOVQ    data_base+0(FP), SI
-	MOVQ    i+24(FP), CX
-	ADDQ    CX, SI
-	XORL    CX, CX
-	VMOVDQU frZero<>(SB), Y4
-	VMOVDQU frNine<>(SB), Y5
-	VMOVDQU frComma<>(SB), Y6
-	VMOVDQU frSpace<>(SB), Y7
+// The grammar is checked on whole 64-byte blocks of class masks, without a loop over the
+// numbers. Where it asks for the first byte past whitespace, adding the whitespace mask
+// carries a bit over the run it starts.
+//
+// Registers: SI the block, DI where to resume, and the block's masks: R8 digits, R9
+// whitespace (<= 0x20), R10 ',', R11 '[', R12 ']', R13 '-', R14 '.'. DX collects the bad
+// bytes; every byte below its lowest bit is good. R15 and the frame hold what each
+// block carries into the next, a bit each.
+#define VRENTRY                         \
+	MOVQ    data_base+0(FP), SI     \
+	ADDQ    i+24(FP), SI            \
+	MOVQ    SI, DI
 
-cwindow:
-	MOVQ    data_base+0(FP), AX
-	ADDQ    data_len+8(FP), AX
-	SUBQ    $64, AX                 // the last window start with 64 bytes
-	CMPQ    SI, AX
-	JHI     cstop
-	VMOVDQU (SI), Y0
-	VMOVDQU 32(SI), Y1
-	CLASSIFY
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
-	JZ      cnoComma
+#define VRCARRIES                       \
+	XORL    R15, R15                \
+	MOVL    $0, cSep-4(SP)          \
+	MOVB    $1, cValue-5(SP)        \
+	MOVB    $0, cIn-6(SP)
 
-celem:
-	TZCNTQ  R12, BX                 // c: this element's comma
-	CHECK(cstopElem, celemNoFrac, celemChecked)
-	CMPQ    DX, BX
-	JNE     cwsBeforeComma
-cnext:
-	LEAQ    1(BX), CX               // b: just past the comma
-	BLSRQ   R12, R12                // the comma is consumed; ZF: none left
-	JNZ     celem
+#define VRLIMIT                         \
+	MOVQ    data_base+0(FP), AX     \
+	ADDQ    data_len+8(FP), AX      \
+	SUBQ    $64, AX                 \
+	CMPQ    SI, AX                  \
+	JHI     stop
 
-cnoComma:
-	// As in parseFloatRunAVX2.
-	CMPQ     CX, $48
-	JAE      cstep
-	CLOSES
-	MOVQ     $-1, AX
-	SHLXQ    CX, AX, AX
-	ANDQ     AX, BX                 // the ']'s at or after b
-	JZ       crestart
-	TZCNTQ   BX, BX                 // r: the ']'
-	CHECK(cstopElem, clastNoFrac, clastChecked)
-	CMPQ     DX, BX
-	JEQ      cclosed
-	SHRXQ    DX, R13, AX            // whitespace, then the ']'
-	TZCNTQ   AX, AX
-	ADDQ     DX, AX
-	CMPQ     AX, BX
-	JNE      cstopElem
+#define VREQ(c, out)                    \
+	VPCMPEQB  c<>(SB), Y0, Y1       \
+	VPMOVMSKB Y1, out
 
-cclosed:
-	ADDQ    BX, SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $1, closed+40(FP)
-	VZEROUPPER
+#define VRHIGH(out)                     \
+	SHLQ      $32, AX               \
+	ORQ       AX, out
+
+#define VRDIGIT(out)                    \
+	VPSUBB    vrDigit<>(SB), Y0, Y1 \
+	VPCMPGTB  Y1, Y4, Y1            \
+	VPMOVMSKB Y1, out
+
+#define VRSPACE(out)                    \
+	VPMINUB   Y5, Y0, Y1            \
+	VPCMPEQB  Y0, Y1, Y1            \
+	VPMOVMSKB Y1, out
+
+#define VRLOW                           \
+	VMOVDQU   (SI), Y0              \
+	VRDIGIT(R8)                     \
+	VRSPACE(R9)                     \
+	VREQ(frComma, R10)              \
+	VREQ(vrOpen, R11)               \
+	VREQ(frClose, R12)              \
+	VREQ(vrMinus, R13)              \
+	VREQ(vrDot, R14)
+
+// VRSHORT is VRGRAMMAR for a first block that holds the ']' of an array of numbers alone:
+// nothing is carried in, and nothing past the ']' matters. It goes to found, or for any other
+// block falls through with the masks intact.
+#define VRSHORT(other)                  \
+	TESTQ   R12, R12                \
+	JZ      other                   \
+	MOVQ    R13, AX                 \
+	ORQ     R14, AX                 \ // '-' | '.'
+	LEAQ    (AX)(AX*1), BX          \
+	ANDNQ   BX, R8, DX              \ // bad: no digit after a '-' or '.'
+	LEAQ    (R8)(R14*2), BX         \
+	ANDQ    R14, BX                 \ // bad: a second '.'
+	ORQ     BX, DX                  \
+	MOVQ    AX, BX                  \
+	ORQ     R8, BX                  \ // N, the bytes of numbers
+	LEAQ    (BX)(BX*1), CX          \ // the bytes after N
+	ANDQ    CX, AX                  \ // bad: a '-' inside a number, or a '.' starting one
+	XORQ    R14, AX                 \
+	ORQ     AX, DX                  \
+	ANDNQ   CX, BX, AX              \ // bad: no ',' or ']' after a number, or one elsewhere
+	ADDQ    R9, AX                  \
+	ANDNQ   AX, R9, AX              \
+	XORQ    R10, AX                 \
+	XORQ    R12, AX                 \
+	ORQ     AX, DX                  \
+	ANDNQ   BX, CX, CX              \ // bad: no number first or after a ',', or one elsewhere
+	LEAQ    1(R9)(R10*2), AX        \
+	ANDNQ   AX, R9, AX              \
+	XORQ    CX, AX                  \
+	ORQ     AX, DX                  \
+	BLSMSKQ R12, AX                 \
+	ANDQ    DX, AX                  \
+	JZ      found                   \
+other:
+
+#define VRGRAMMAR                       \
+	MOVQ    R13, BX                 \
+	ORQ     R14, BX                 \ // '-' | '.'
+	MOVQ    BX, AX                  \
+	ORQ     R8, AX                  \ // N, the bytes of numbers
+	CMPQ    AX, $-1                 \
+	JEQ     stop                    \ // a number of 64 bytes or more, which might overflow
+	MOVBLZX cSign-1(SP), CX         \ // bad: no digit after a '-' or '.'
+	LEAQ    (CX)(BX*2), CX          \
+	MOVQ    BX, R13                 \
+	SHRQ    $63, BX                 \
+	MOVB    BX, cSign-1(SP)         \
+	ANDNQ   CX, R8, DX              \
+	MOVBLZX cFrac-2(SP), CX         \ // bad: a second '.'
+	LEAQ    (CX)(R14*2), CX         \
+	MOVQ    R14, BX                 \
+	SHRQ    $63, BX                 \
+	ADDQ    R8, CX                  \
+	ADCQ    $0, BX                  \
+	MOVB    BX, cFrac-2(SP)         \
+	ANDQ    R14, CX                 \
+	ORQ     CX, DX                  \
+	LEAQ    (R15)(AX*2), CX         \ // the bytes after N
+	MOVQ    AX, R15                 \
+	SHRQ    $63, R15                \
+	ANDQ    CX, R13                 \ // bad: a '-' inside a number, or a '.' starting one
+	XORQ    R14, R13                \
+	ORQ     R13, DX                 \
+	ANDNQ   AX, CX, BX              \ // the numbers' first bytes
+	ANDNQ   CX, AX, CX              \ // the bytes after their last
+	MOVBLZX cSep-4(SP), AX          \ // bad: a ',' or ']' is not exactly where one is due,
+	LEAQ    (AX)(R12*2), AX         \ // at the first byte past whitespace after a number or ']'
+	ORQ     AX, CX                  \
+	MOVQ    R12, AX                 \
+	SHRQ    $63, AX                 \
+	ADDQ    R9, CX                  \
+	ADCQ    $0, AX                  \
+	MOVB    AX, cSep-4(SP)          \
+	ANDNQ   CX, R9, R14             \
+	MOVQ    R10, AX                 \
+	ORQ     R12, AX                 \
+	XORQ    AX, R14                 \
+	MOVQ    R10, CX                 \ // bad: a number or '[' is not exactly where one is due,
+	ORQ     R11, CX                 \ // at the first byte past whitespace after a ',' or '['
+	MOVBLZX cValue-5(SP), AX        \
+	LEAQ    (AX)(CX*2), AX          \
+	SHRQ    $63, CX                 \
+	ADDQ    R9, AX                  \
+	ADCQ    $0, CX                  \
+	MOVB    CX, cValue-5(SP)        \
+	ANDNQ   AX, R9, AX              \
+	MOVQ    BX, CX                  \
+	ORQ     R11, CX                 \
+	XORQ    CX, AX                  \
+	ORQ     AX, R14                 \
+	MOVBLZX cIn-6(SP), R9           \ // the bytes inside points, from '[' up to ']': the
+	BTL     $0, R9                  \ // difference of the two masks, borrowing across blocks
+	MOVQ    R12, CX                 \
+	SBBQ    R11, CX                 \
+	SETCS   cIn-6(SP)               \
+	LEAQ    (R9)(CX*2), R9          \ // the bytes after those
+	ANDQ    R9, R11                 \ // bad: a '[' inside a point
+	ORQ     R11, DX                 \
+	ORQ     R14, DX                 \
+	NOTQ    R9                      \
+	ANDQ    R9, R12                 \ // the array's own ']'
+	NOTQ    CX                      \
+	ANDQ    CX, R10                 \ // the array's own commas
+	MOVQ    DX, AX                  \
+	ORQ     R12, AX                 \
+	JNZ     event                   \
+	BSRQ    R10, AX                 \
+	LEAQ    1(SI)(AX*1), AX         \
+	CMOVQNE AX, DI                  \
+	ADDQ    $64, SI                 \
+	JMP     block                   \
+event:                                  \
+	BLSMSKQ R12, CX                 \ // the bytes up to the array's ']', or all without one
+	ANDQ    DX, CX                  \
+	JNZ     bad                     \
+found:                                  \
+	TZCNTQ  R12, AX                 \ // not from DX, whose chain is long
+	ADDQ    AX, SI                  \
+	SUBQ    data_base+0(FP), SI     \
+	MOVQ    SI, p+32(FP)            \
+	MOVQ    $1, closed+40(FP)       \
+	VZEROUPPER                      \
+	RET                             \
+bad:                                    \
+	TZCNTQ  DX, AX                  \
+	BZHIQ   AX, R10, R10            \
+	BSRQ    R10, AX                 \
+	LEAQ    1(SI)(AX*1), AX         \
+	CMOVQNE AX, DI                  \
+stop:                                   \
+	SUBQ    data_base+0(FP), DI     \
+	MOVQ    DI, p+32(FP)            \
+	MOVQ    $0, closed+40(FP)       \
+	VZEROUPPER                      \
 	RET
 
-cwsBeforeComma:
-	// As in parseFloatRunAVX2.
-	SHRXQ   DX, R13, AX
-	TZCNTQ  AX, AX
-	ADDQ    DX, AX
-	CMPQ    AX, BX
-	JEQ     cnext
-	CMPB    (SI)(AX*1), $0x5d
-	JNE     cstopElem
-	MOVQ    AX, BX                  // r: the ']'
-	JMP     cclosed
+TEXT ·validRunAVX2(SB), NOSPLIT, $8-48
+	VRENTRY
+	VMOVDQU vrDigitMax<>(SB), Y4    // biased so that one signed compare finds digits
+	VMOVDQU frSpace<>(SB), Y5
+	VRLIMIT
+	VRLOW                           // a short array ends in the first 32 bytes
+	VRSHORT(other)
+	VRCARRIES
+	JMP     second
+block:
+	VRLIMIT
+	VRLOW
+second:
+	VMOVDQU 32(SI), Y0
+	VRDIGIT(AX)
+	VRHIGH(R8)
+	VRSPACE(AX)
+	VRHIGH(R9)
+	VREQ(frComma, AX)
+	VRHIGH(R10)
+	VREQ(vrOpen, AX)
+	VRHIGH(R11)
+	VREQ(frClose, AX)
+	VRHIGH(R12)
+	VREQ(vrMinus, AX)
+	VRHIGH(R13)
+	VREQ(vrDot, AX)
+	VRHIGH(R14)
+	VRGRAMMAR
 
-crestart:
-	SHRXQ   CX, R13, AX
-	TESTQ   AX, AX
-	JZ      cskipBlank
-	TZCNTQ  AX, AX
-	ADDQ    AX, CX
-	TESTQ   CX, CX
-	JZ      cstop
-	ADDQ    CX, SI
-	XORL    CX, CX
-	JMP     cwindow
+#define VRCLASS512                      \
+	VMOVDQU64 (SI), Z0              \
+	VPSUBB    Z4, Z0, Z1            \
+	VPCMPUB   $2, Z5, Z1, K1        \
+	VPCMPUB   $2, Z6, Z0, K2        \
+	VPCMPEQB  Z7, Z0, K3            \
+	VPCMPEQB  Z8, Z0, K4            \
+	VPCMPEQB  Z9, Z0, K5            \
+	VPCMPEQB  Z10, Z0, K6           \
+	VPCMPEQB  Z11, Z0, K7           \
+	KMOVQ     K1, R8                \
+	KMOVQ     K2, R9                \
+	KMOVQ     K3, R10               \
+	KMOVQ     K4, R11               \
+	KMOVQ     K5, R12               \
+	KMOVQ     K6, R13               \
+	KMOVQ     K7, R14
 
-cskipBlank:
-	ADDQ    $64, SI
-	XORL    CX, CX
-	JMP     cwindow
-
-cstep:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
-	JMP     cwindow
-
-cstopElem:
-	// Back over the element's '-', so that the scalar walk reads it whole: "--5" must not
-	// become "-5".
-	SUBQ    DI, CX
-
-cstop:
-	VZEROUPPER
-	ADDQ    CX, SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $0, closed+40(FP)
-	RET
-
-to512:
-	JMP     ·validNumberRun512(SB)
-
-// func validNumberRun512(data []byte, i int) (p, closed int)
+// func validRun512(data []byte, i int) (p, closed int)
 //
-// validNumberRun with the window classified by AVX-512 compares into mask registers.
-// Reached only by validNumberRun's tail jump.
-TEXT ·validNumberRun512(SB), NOSPLIT, $0-48
-	MOVQ    data_base+0(FP), SI
-	MOVQ    i+24(FP), CX
-	ADDQ    CX, SI
-	XORL    CX, CX
+// validRunAVX2 with the blocks classified into mask registers.
+TEXT ·validRun512(SB), NOSPLIT, $8-48
 	VPBROADCASTB fvZero<>(SB), Z4
 	VPBROADCASTB fvNine<>(SB), Z5
-	VPBROADCASTB fvComma<>(SB), Z6
-	VPBROADCASTB fvSpace<>(SB), Z7
-	VPBROADCASTB fvClose<>(SB), Z3
-
-dwindow:
-	MOVQ    data_base+0(FP), AX
-	ADDQ    data_len+8(FP), AX
-	SUBQ    $64, AX                 // the last window start with 64 bytes
-	CMPQ    SI, AX
-	JHI     dstop
-	VMOVDQU64 (SI), Z0
-	VPSUBB    Z4, Z0, Z1
-	VPCMPUB   $6, Z5, Z1, K1        // not a digit
-	VPCMPEQB  Z6, Z0, K2            // a comma
-	VPCMPUB   $6, Z7, Z0, K3        // not whitespace
-	KMOVQ     K1, R11
-	KMOVQ     K2, R12
-	KMOVQ     K3, R13
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
-	JZ      dnoComma
-
-delem:
-	TZCNTQ  R12, BX                 // c: this element's comma
-	CHECK(dstopElem, delemNoFrac, delemChecked)
-	CMPQ    DX, BX
-	JNE     dwsBeforeComma
-dnext:
-	LEAQ    1(BX), CX               // b: just past the comma
-	BLSRQ   R12, R12                // the comma is consumed; ZF: none left
-	JNZ     delem
-
-dnoComma:
-	CMPQ     CX, $48
-	JAE      dstep
-	VPCMPEQB Z3, Z0, K4             // a ']'
-	KMOVQ    K4, BX
-	MOVQ     $-1, AX
-	SHLXQ    CX, AX, AX
-	ANDQ     AX, BX                 // the ']'s at or after b
-	JZ       drestart
-	TZCNTQ   BX, BX                 // r: the ']'
-	CHECK(dstopElem, dlastNoFrac, dlastChecked)
-	CMPQ     DX, BX
-	JEQ      dclosed
-	SHRXQ    DX, R13, AX            // whitespace, then the ']'
-	TZCNTQ   AX, AX
-	ADDQ     DX, AX
-	CMPQ     AX, BX
-	JNE      dstopElem
-
-dclosed:
-	ADDQ    BX, SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $1, closed+40(FP)
-	VZEROUPPER
-	RET
-
-dwsBeforeComma:
-	SHRXQ   DX, R13, AX
-	TZCNTQ  AX, AX
-	ADDQ    DX, AX
-	CMPQ    AX, BX
-	JEQ     dnext
-	CMPB    (SI)(AX*1), $0x5d
-	JNE     dstopElem
-	MOVQ    AX, BX                  // r: the ']'
-	JMP     dclosed
-
-drestart:
-	SHRXQ   CX, R13, AX
-	TESTQ   AX, AX
-	JZ      dskipBlank
-	TZCNTQ  AX, AX
-	ADDQ    AX, CX
-	TESTQ   CX, CX
-	JZ      dstop
-	ADDQ    CX, SI
-	XORL    CX, CX
-	JMP     dwindow
-
-dskipBlank:
-	ADDQ    $64, SI
-	XORL    CX, CX
-	JMP     dwindow
-
-dstep:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
-	JMP     dwindow
-
-dstopElem:
-	SUBQ    DI, CX
-
-dstop:
-	VZEROUPPER
-	ADDQ    CX, SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $0, closed+40(FP)
-	RET
-
-// func validPointsRun512(data []byte, i int) (p, closed int)
-//
-// The points walk (parseFloatPointsVBMI) as a check, for SkipValueStrict. i is at a
-// point's '[' in a coordinate ring, and it passes over as many points as it can: "["
-// number ("," number)* "]" with any whitespace, the numbers as CHECK takes them. closed =
-// 1 with p at the ring's ']' when it reaches it; otherwise p is the start of the first
-// point it did not take, which the scalar walk checks whole. A point may have any count
-// of numbers that fits a window. It stops when fewer than 64 bytes remain. The caller
-// runs it only below MaxDepth, the points being one level deeper than the ring.
-//
-// Registers as in validNumberRun512, plus R8 the point's ']'; the frame holds the point's
-// start and the window limit.
-TEXT ·validPointsRun512(SB), NOSPLIT, $16-48
-	MOVQ    data_base+0(FP), SI
-	MOVQ    data_len+8(FP), AX
-	LEAQ    -64(SI)(AX*1), AX
-	MOVQ    AX, qlimit-16(SP)       // the last window start with 64 bytes
-	ADDQ    i+24(FP), SI
-	VPBROADCASTB fvZero<>(SB), Z4
-	VPBROADCASTB fvNine<>(SB), Z5
-	VPBROADCASTB fvComma<>(SB), Z6
-	VPBROADCASTB fvSpace<>(SB), Z7
-	VPBROADCASTB fvClose<>(SB), Z3
-
-qpoint:
-	MOVQ    SI, qstart-8(SP)        // where the point's region starts
-	CMPQ    SI, qlimit-16(SP)
-	JHI     qstop
-	VMOVDQU64 (SI), Z0
-	VPSUBB    Z4, Z0, Z1
-	VPCMPUB   $6, Z5, Z1, K1        // not a digit
-	VPCMPEQB  Z6, Z0, K2            // a comma
-	VPCMPUB   $6, Z7, Z0, K3        // not whitespace
-	VPCMPEQB  Z3, Z0, K4            // a ']'
-	KMOVQ     K1, R11
-	KMOVQ     K2, R12
-	KMOVQ     K3, R13
-	TZCNTQ    R13, CX               // the first byte that is not whitespace
-	CMPQ      CX, $16
-	JAE       qrewindow             // far into the window: start one at it
-	CMPB      (SI)(CX*1), $0x5b
-	JNE       qstop                 // not a point ('[')
-	INCQ      CX                    // b: past the '['
-	// Only whitespace and the '[' precede b, so the window's first ']' is the point's (or
-	// a nested array's, which CHECK refuses) and its commas are the ones below that.
-	KMOVQ     K4, R8
-	TZCNTQ    R8, R8
-	JCS       qlong                 // the point's ']' is past the window
-	BZHIQ     R8, R12, R12
-
-qelem:
-	TZCNTQ  R12, BX                 // an inner number's delimiter: its comma
-	JCC     qcheck
-	MOVQ    R8, BX                  // the last number's: the point's ']'
-qcheck:
-	CHECK(qstop, qNoFrac, qChecked)
-	CMPQ    DX, BX
-	JEQ     qnext
-	SHRXQ   DX, R13, AX             // whitespace to the delimiter
-	TZCNTQ  AX, AX
-	ADDQ    DX, AX
-	CMPQ    AX, BX
-	JNE     qstop
-qnext:
-	LEAQ    1(BX), CX               // the comma is consumed; CF: none was left,
-	BLSRQ   R12, R12                // so that was the point's ']'
-	JCC     qelem                   // left, so that was the point's ']'
-
-	// The next byte that is not whitespace must be the ',' before the next point or the
-	// ring's ']'.
-	CMPQ    CX, $64
-	JEQ     qsep
-	SHRXQ   CX, R13, AX
-	TZCNTQ  AX, AX
-	JCS     qsep                    // the separator is past the window
-	ADDQ    CX, AX
-qsepAt:
-	CMPB    (SI)(AX*1), $0x2c
-	JEQ     qcomma
-	CMPB    (SI)(AX*1), $0x5d
-	JNE     qstop
-	ADDQ    AX, SI                  // the ring's ']': done, and closed
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $1, closed+40(FP)
-	VZEROUPPER
-	RET
-
-qcomma:
-	LEAQ    1(SI)(AX*1), SI         // the next point's region starts after the ','
-	JMP     qpoint
-
-qsep:
-	// The rest of the window is whitespace: look for the separator in the windows after
-	// it while they hold nothing else.
-	ADDQ    $64, SI
-	CMPQ    SI, qlimit-16(SP)
-	JHI     qstop
-	VMOVDQU64 (SI), Z0
-	VPCMPUB   $6, Z7, Z0, K3        // not whitespace
-	KMOVQ     K3, AX
-	TZCNTQ    AX, AX
-	JCS       qsep                  // all of it whitespace
-	JMP       qsepAt
-
-qlong:
-	// The point did not fit. If whitespace preceded its '[', retry with a window at the
-	// '['.
-	CMPQ    CX, $1
-	JEQ     qstop
-	DECQ    CX
-
-qrewindow:
-	// Start the next window at the point's first byte that is not whitespace.
-	ADDQ    CX, SI
-	JMP     qpoint
-
-qstop:
-	// Hand the point back whole.
-	VZEROUPPER
-	MOVQ    qstart-8(SP), SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $0, closed+40(FP)
-	RET
-
-// func validPointsRunAVX2(data []byte, i int) (p, closed int)
-//
-// validPointsRun512 with the window classified by CLASSIFY and CLOSES. Registers as in
-// validNumberRun, plus R8 the point's ']'; the frame holds the point's start and the
-// window limit.
-TEXT ·validPointsRunAVX2(SB), NOSPLIT, $16-48
-	MOVQ    data_base+0(FP), SI
-	MOVQ    data_len+8(FP), AX
-	LEAQ    -64(SI)(AX*1), AX
-	MOVQ    AX, qlimit-16(SP)       // the last window start with 64 bytes
-	ADDQ    i+24(FP), SI
-	VMOVDQU frZero<>(SB), Y4
-	VMOVDQU frNine<>(SB), Y5
-	VMOVDQU frComma<>(SB), Y6
-	VMOVDQU frSpace<>(SB), Y7
-
-qpoint:
-	MOVQ    SI, qstart-8(SP)        // where the point's region starts
-	CMPQ    SI, qlimit-16(SP)
-	JHI     qstop
-	VMOVDQU (SI), Y0
-	VMOVDQU 32(SI), Y1
-	CLASSIFY
-	TZCNTQ    R13, CX               // the first byte that is not whitespace
-	CMPQ      CX, $16
-	JAE       qrewindow             // far into the window: start one at it
-	CMPB      (SI)(CX*1), $0x5b
-	JNE       qstop                 // not a point ('[')
-	INCQ      CX                    // b: past the '['
-	// As in validPointsRun512.
-	CLOSES
-	TZCNTQ    BX, R8
-	JCS       qlong                 // the point's ']' is past the window
-	BZHIQ     R8, R12, R12
-
-qelem:
-	TZCNTQ  R12, BX                 // an inner number's delimiter: its comma
-	JCC     qcheck
-	MOVQ    R8, BX                  // the last number's: the point's ']'
-qcheck:
-	CHECK(qstop, qNoFrac, qChecked)
-	CMPQ    DX, BX
-	JEQ     qnext
-	SHRXQ   DX, R13, AX             // whitespace to the delimiter
-	TZCNTQ  AX, AX
-	ADDQ    DX, AX
-	CMPQ    AX, BX
-	JNE     qstop
-qnext:
-	LEAQ    1(BX), CX               // past the delimiter
-	BLSRQ   R12, R12                // the comma is consumed; CF: none was left,
-	JCC     qelem                   // so that was the point's ']'
-
-	// The next byte that is not whitespace must be the ',' before the next point or the
-	// ring's ']'.
-	CMPQ    CX, $64
-	JEQ     qsep
-	SHRXQ   CX, R13, AX
-	TZCNTQ  AX, AX
-	JCS     qsep                    // the separator is past the window
-	ADDQ    CX, AX
-qsepAt:
-	CMPB    (SI)(AX*1), $0x2c
-	JEQ     qcomma
-	CMPB    (SI)(AX*1), $0x5d
-	JNE     qstop
-	ADDQ    AX, SI                  // the ring's ']': done, and closed
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $1, closed+40(FP)
-	VZEROUPPER
-	RET
-
-qcomma:
-	LEAQ    1(SI)(AX*1), SI         // the next point's region starts after the ','
-	JMP     qpoint
-
-qsep:
-	// The rest of the window is whitespace: look for the separator in the windows after
-	// it while they hold nothing else.
-	ADDQ    $64, SI
-	CMPQ    SI, qlimit-16(SP)
-	JHI     qstop
-	VMOVDQU (SI), Y0
-	VMOVDQU 32(SI), Y1
-	VPMINUB   Y7, Y0, Y3            // not whitespace, as CLASSIFY's R13
-	VPCMPEQB  Y0, Y3, Y3
-	VPMOVMSKB Y3, AX
-	VPMINUB   Y7, Y1, Y3
-	VPCMPEQB  Y1, Y3, Y3
-	VPMOVMSKB Y3, DX
-	SHLQ      $32, DX
-	ORQ       DX, AX
-	NOTQ      AX
-	TZCNTQ    AX, AX
-	JCS       qsep                  // all of it whitespace
-	JMP       qsepAt
-
-qlong:
-	// The point did not fit. If whitespace preceded its '[', retry with a window at the
-	// '['.
-	CMPQ    CX, $1
-	JEQ     qstop
-	DECQ    CX
-
-qrewindow:
-	// Start the next window at the point's first byte that is not whitespace.
-	ADDQ    CX, SI
-	JMP     qpoint
-
-qstop:
-	// Hand the point back whole.
-	VZEROUPPER
-	MOVQ    qstart-8(SP), SI
-	SUBQ    data_base+0(FP), SI
-	MOVQ    SI, p+32(FP)
-	MOVQ    $0, closed+40(FP)
-	RET
+	VPBROADCASTB fvSpace<>(SB), Z6
+	VPBROADCASTB fvComma<>(SB), Z7
+	VPBROADCASTB fvOpen<>(SB), Z8
+	VPBROADCASTB fvClose<>(SB), Z9
+	VPBROADCASTB fvMinus<>(SB), Z10
+	VPBROADCASTB fvDot<>(SB), Z11
+	VRENTRY
+	VRLIMIT
+	VRCLASS512
+	VRSHORT(other)
+	VRCARRIES
+	JMP     classified
+block:
+	VRLIMIT
+	VRCLASS512
+classified:
+	VRGRAMMAR
 
 // ---- The AVX-512 VBMI body: up to 19 digits, and Eisel-Lemire ----------------
 
@@ -977,6 +763,10 @@ DATA fvSpace<>+0(SB)/1, $0x20
 GLOBL fvSpace<>(SB), RODATA|NOPTR, $1
 DATA fvClose<>+0(SB)/1, $0x5d
 GLOBL fvClose<>(SB), RODATA|NOPTR, $1
+DATA fvOpen<>+0(SB)/1, $0x5b
+GLOBL fvOpen<>(SB), RODATA|NOPTR, $1
+DATA fvDot<>+0(SB)/1, $0x2e
+GLOBL fvDot<>(SB), RODATA|NOPTR, $1
 DATA fvMinus<>+0(SB)/1, $0x2d
 GLOBL fvMinus<>(SB), RODATA|NOPTR, $1
 
@@ -992,7 +782,6 @@ GLOBL fvMinus<>(SB), RODATA|NOPTR, $1
 	ADCQ    $0, CX                \
 	SHRXQ   CX, R11, AX           \
 	TZCNTQ  AX, AX                \
-	TESTQ   AX, AX                \
 	JZ      bad                   \
 	LEAQ    (CX)(AX*1), DX        \
 	XORL    R14, R14              \
@@ -1001,86 +790,26 @@ GLOBL fvMinus<>(SB), RODATA|NOPTR, $1
 	LEAQ    1(DX), R14            \
 	SHRXQ   R14, R11, R14         \
 	TZCNTQ  R14, R14              \
-	TESTQ   R14, R14              \
 	JZ      bad                   \
 	LEAQ    1(DX)(R14*1), DX      \
 nofrac:                           \
 parsed:
 
-// LONGCONV converts a number VPARSE measured at 16 to 19 digits and stores it at
-// out[R10], incrementing R10 and falling through to done: AX = L1, R14 = L2, CX = s, DI =
-// the sign, out[R10] in bounds. It clobbers CX and DI, so a caller that hands a declined
-// element back parks its start first. Below 2^53 the conversion is Clinger's, above it
-// eiselLemire64's, declining wherever that would refine with the low word or is exactly
-// halfway.
-//
-// eiselLemire64's two range tests are left out: a mantissa of 2^53 or more over at most
-// 10^18 is at least 2^-7 and below 2^64, far from subnormal and infinity. Rounding up to
-// 2^53 needs no test either: the result is the mantissa plus (retExp2 - 1) << 52, so the
-// carry lands in the exponent field and gives 2^52 at retExp2 + 1.
-#define LONGCONV(el, norefine, round, decline, done) \
+// LONGGATHER512 is LONGGATHER from the 32 bytes at the first digit, which VPERMI2B permutes
+// whole: R14 = L2.
+#define LONGGATHER512 \
 	SHLQ    $5, AX \
 	ADDQ    R14, AX \
 	SHLQ    $5, AX \ // the (L1, L2) template: 32 bytes at 4608+32*(32*L1+L2)
-	VMOVDQU (SI)(CX*1), Y13 \ // the 32 bytes from the first digit
+	VMOVDQU (SI)(CX*1), Y13 \
 	VMOVDQU 4608(R15)(AX*1), Y12 \
 	VPERMI2B Y4, Y13, Y12 \ // the digits, right-aligned, from those or '0'
-	VPSUBB  Y4, Y12, Y12 \
-	LONGFOLD \
-	MOVQ    CX, AX \
-	SHRQ    $53, AX \
-	JNZ     el \
-	VCVTSI2SDQ CX, X13, X13 \
-	SHLQ    $5, DI \
-	ADDQ    R14, DI \
-	VDIVSD  4096(R15)(DI*8), X13, X13 \
-	VMOVSD  X13, (R8)(R10*8) \
-	INCQ    R10 \
-	JMP     done \
-el: \
-	BSRQ    CX, AX \
-	XORQ    $63, AX \ // leading zeros
-	SHLXQ   AX, CX, CX \ // normalized: the top bit set
-	MOVQ    25088+160(R15)(R14*8), DX \ // the biased binary exponent estimate, less 2
-	SUBQ    AX, DX \
-	MOVQ    25088(R15)(R14*8), AX \ // the high word of 10^-L2
-	MOVQ    DX, R14 \
-	MULQ    CX \ // DX:AX = xHi:xLo
-	CMPB    DX, $0xFF \ // the low nine bits of xHi all ones? Rare, so tested first:
-	JNE     norefine \ // whether xLo + man wraps is unpredictable
-	BTL     $8, DX \
-	JCC     norefine \
-	ADDQ    AX, CX \ // CF: xLo + man wraps (man is not needed again)
-	JCS     decline \ // eiselLemire64 would refine with the low word
-norefine: \
-	MOVQ    DX, CX \
-	SHRQ    $63, CX \ // msb
-	ADDQ    CX, R14 \ // estimate - lz - 2 + msb: eiselLemire64's retExp2, after its -= 1^msb, less 1
-	ADDQ    $9, CX \
-	SHRXQ   CX, DX, CX \ // retMantissa = xHi >> (msb + 9): 54 bits
-	TESTQ   AX, AX \
-	JNZ     round \
-	TESTL   $0x1FF, DX \
-	JNZ     round \
-	MOVL    CX, AX \
-	ANDL    $3, AX \
-	CMPL    AX, $1 \
-	JEQ     decline \ // exactly halfway
-round: \
-	SHRQ    $1, CX \
-	ADCQ    $0, CX \ // round to 53 bits: (m >> 1) + (m & 1) is (m + (m & 1)) >> 1
-	SHLQ    $52, R14 \
-	ADDQ    R14, CX \ // the mantissa's bit 52 (or a rounding carry) completes the exponent
-	SHLQ    $63, DI \
-	ORQ     DI, CX \
-	MOVQ    CX, (R8)(R10*8) \
-	INCQ    R10
+	VPSUBB  Y4, Y12, Y12
 
 // func parseFloatRunVBMI(data []byte, i int, out []float64) (n, p, closed int)
 //
-// parseFloatRunAVX2's contract and window walk for CPUs with AVX-512 VBMI, except that it
-// declines every long number that needs Eisel-Lemire's low-word refinement. Reached only
-// by parseFloatRunAVX2's tail jump.
+// parseFloatRunAVX2's contract and window walk for CPUs with AVX-512 VBMI. Reached only by
+// parseFloatRunAVX2's tail jump.
 //
 // The digits are gathered from the 32 bytes at the first digit rather than from the
 // window register, which would put the element's lane on the chain. The window therefore
@@ -1122,9 +851,7 @@ vwindow:
 	KMOVQ     K2, R12
 	KMOVQ     K3, R13
 	KMOVQ     K5, R9
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
+	TESTQ   R12, R12
 	JZ      vnoComma
 
 velem:
@@ -1163,9 +890,12 @@ vlong:
 	MOVQ    CX, DX
 	SUBQ    DI, DX
 	MOVQ    DX, (R8)(R10*8)         // parked for vdecline: the element's first byte
-	LONGCONV(vel, velNoRefine, velRound, vdecline, vconverted)
+	LONGGATHER512
+	LONGFOLD
+	LONGTAIL(vel, vNoRefine, vRound, vRefine, vRefine0, vdecline, vconverted)
 
 vconverted:
+	KMOVQ   K5, R9                  // LONGTAIL clobbers it
 	// A ',' continues the walk; the ']' ends the array.
 	CMPB    (SI)(BX*1), $0x2c
 	JNE     vclosed
@@ -1175,7 +905,7 @@ vconverted:
 
 vnoComma:
 	CMPQ     CX, $48
-	JAE      vstep
+	JAE      vadvance
 	VPBROADCASTB fvClose<>(SB), Z2
 	VPCMPEQB Z2, Z0, K4
 	KMOVQ    K4, BX
@@ -1232,6 +962,7 @@ vrestart:
 	ADDQ    AX, CX
 	TESTQ   CX, CX
 	JZ      vstop
+vadvance:
 	ADDQ    CX, SI
 	XORL    CX, CX
 	JMP     vwindow
@@ -1239,11 +970,6 @@ vrestart:
 vskipBlank:
 	ADDQ    $64, SI
 	XORL    CX, CX
-	JMP     vwindow
-
-vstep:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
 	JMP     vwindow
 
 vdecline:
@@ -1280,21 +1006,18 @@ vstop:
 // Each point gets one window, at the point; its numbers are delimited by their commas and
 // the last by the point's ']'.
 //
-// Registers as in parseFloatRunVBMI. The frame holds the point's start and ']', the
-// values written before it, the commas in a point, and the window and slot limits.
-TEXT ·parseFloatPointsVBMI(SB), NOSPLIT, $48-88
+// Registers as in parseFloatRunVBMI. The frame holds the point's start, the
+// values written before it, and the window and slot limits.
+TEXT ·parseFloatPointsVBMI(SB), NOSPLIT, $32-88
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), AX
-	LEAQ    -96(SI)(AX*1), AX       // the last window start with 96 bytes: LONGCONV
+	LEAQ    -96(SI)(AX*1), AX       // the last window start with 96 bytes: LONGGATHER512
 	MOVQ    AX, plimit-24(SP)       // reads 32 bytes at any lane
 	ADDQ    i+24(FP), SI
 	MOVQ    out_base+32(FP), R8
 	MOVQ    out_len+40(FP), DX
-	MOVQ    n+56(FP), AX
-	SUBQ    AX, DX
-	MOVQ    DX, proom-48(SP)        // the last slot a whole point can start at
-	DECQ    AX
-	MOVQ    AX, pcommas-40(SP)      // the commas inside a point
+	SUBQ    n+56(FP), DX
+	MOVQ    DX, proom-16(SP)        // the last slot a whole point can start at
 	XORQ    R10, R10
 	VPBROADCASTB fvZero<>(SB), Z4
 	VPBROADCASTB fvNine<>(SB), Z5
@@ -1313,7 +1036,7 @@ ppoint:
 	MOVQ    R10, pr10-32(SP)        // and what was written before it
 	CMPQ    SI, plimit-24(SP)
 	JHI     pstop
-	CMPQ    R10, proom-48(SP)
+	CMPQ    R10, proom-16(SP)
 	JGT     pstop                   // no room for a whole point
 	VMOVDQU64 (SI), Z0
 	VPSUBB    Z4, Z0, Z1
@@ -1333,21 +1056,19 @@ ppoint:
 	JNE       pstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
 	// Only whitespace and the '[' precede b, so the window's first ']' is the point's and
-	// its commas are the ones below that.
+	// its commas are the ones below that. The ']' joins them in R12, so that every number's
+	// delimiter is its lowest bit.
 	KMOVQ     K4, BX
 	TZCNTQ    BX, BX
 	JCS       plong2                // the point's ']' is past the window
-	MOVQ      BX, pclose-16(SP)
 	BZHIQ     BX, R12, R12          // the point's commas
+	BTSQ      BX, R12               // and its ']'
 	POPCNTQ   R12, AX
-	CMPQ      AX, pcommas-40(SP)
+	CMPQ      AX, n+56(FP)
 	JNE       pback                 // not n numbers (or not a flat point)
 
 pelem:
-	TZCNTQ  R12, BX                 // an inner number's delimiter: its comma
-	JCC     pparse
-	MOVQ    pclose-16(SP), BX       // the last number's: the point's ']'
-pparse:
+	TZCNTQ  R12, BX                 // the number's delimiter: a comma, or the point's ']'
 	VPARSE(pback, pNoFrac, pParsed)
 	CMPQ    DX, BX
 	JEQ     pfold
@@ -1367,12 +1088,17 @@ pfold:
 plong:
 	CMPQ    DX, $19
 	JA      pback                   // 20 digits or more: the reader's
-	LONGCONV(pel, pNoRefine, pRound, pback, pconverted)
+	LONGGATHER512
+	LONGFOLD
+	LONGTAIL(pel, pNoRefine, pRound, pRefine, pRefine0, pback, plongConverted)
+
+plongConverted:
+	KMOVQ   K5, R9                  // LONGTAIL clobbers it
 
 pconverted:
 	LEAQ    1(BX), CX               // past the delimiter
-	BLSRQ   R12, R12                // the comma is consumed; CF: none was left,
-	JCC     pelem                   // so that was the point's ']'
+	BLSRQ   R12, R12                // the delimiter is consumed; ZF: that was
+	JNZ     pelem                   // the point's ']'
 
 pdone:
 	// The next byte after the point's ']' that is not whitespace must be the ',' before
@@ -1449,8 +1175,8 @@ pstop:
 // func parseFloatPointsAVX2(data []byte, i int, out []float64, n int) (np, p, closed int)
 //
 // parseFloatPointsVBMI for CPUs without AVX-512 VBMI, label for label. What differs is
-// the classification (CLASSIFY and CLOSES), the sign (a byte compare) and the long
-// conversion (LONGGATHER2, LONGFOLD and LONGTAIL2). The conversions read 16 bytes at any
+// the classification (CLASSIFY and CLOSES), the sign (a byte compare) and the gather of a
+// long number's digits (LONGGATHER). The conversions read 16 bytes at any
 // lane, so a window needs 80 bytes.
 //
 // Registers as in parseFloatRunAVX2. The frame holds the point's start, the values
@@ -1492,9 +1218,7 @@ ppoint:
 	CMPB      (SI)(CX*1), $0x5b
 	JNE       pstop                 // not a point ('[')
 	INCQ      CX                    // b: past the '['
-	// As in parseFloatPointsVBMI, except that the ']' joins the commas in R12, so that
-	// every number's delimiter is its lowest bit. Reloading the ']' from the frame would
-	// put a store-forward on the chain from point to point.
+	// As in parseFloatPointsVBMI.
 	CLOSES
 	TZCNTQ    BX, BX
 	JCS       plong2                // the point's ']' is past the window
@@ -1525,9 +1249,9 @@ pfold:
 plong:
 	CMPQ    R9, $19
 	JA      pback                   // 20 digits or more: the reader's
-	LONGGATHER2
+	LONGGATHER
 	LONGFOLD
-	LONGTAIL2(pel, pNoRefine, pRound, pRefine, pRefine0, pback, pconverted)
+	LONGTAIL(pel, pNoRefine, pRound, pRefine, pRefine0, pback, pconverted)
 
 pconverted:
 	LEAQ    1(BX), CX               // past the delimiter

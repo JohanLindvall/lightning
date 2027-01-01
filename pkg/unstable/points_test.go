@@ -159,7 +159,7 @@ func TestFloat64PointsMatchesPerPoint(t *testing.T) {
 // design (kernelDeclines), or the differential would be vacuous.
 func TestFloat64PointsMatchesStdlib(t *testing.T) {
 	defer restoreKernels()
-	for _, body := range append([]kernelBody{{"host", false, restoreKernels}}, floatRunBodies()...) {
+	for _, body := range append([]kernelBody{{"host", restoreKernels}}, floatRunBodies()...) {
 		t.Run(body.name, func(t *testing.T) { testFloat64PointsMatchesStdlib(t, body) })
 	}
 }
@@ -215,7 +215,7 @@ func testFloat64PointsMatchesStdlib(t *testing.T, body kernelBody) {
 			}
 			declined := false
 			for _, num := range strings.Split(string(data[q+1:e-1]), ",") {
-				declined = declined || kernelDeclines(strings.TrimSpace(num), body.refines)
+				declined = declined || kernelDeclines(strings.TrimSpace(num))
 			}
 			if !declined {
 				t.Fatalf("%q: the walk handed back point %d, %s, which it converts", ring, k, data[q:e])

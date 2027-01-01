@@ -18,7 +18,7 @@ error comes from scalar code.
 | integer arrays (`useIntRun`) | `parseIntRunAVX2` | `parseIntRunNEON` |
 | decimal arrays (`useFloatRun` = `useFloatRunLong`) | `parseFloatRunAVX2`; VBMI body under `useFloatRunVBMI` | `parseFloatRunNEON` |
 | rings (`DecodeFloat64Points`) | `parseFloatPointsAVX2` / `parseFloatPointsVBMI` | `parseFloatPointsNEON` |
-| `Valid` walks (`useValidRun` = `useValidPoints`) | `validNumberRun`, `validPointsRun` (512 bodies under `useValid512`) | `validNumberRunNEON`, `validPointsRunNEON` |
+| `Valid` walks (`useValidRun` = `useValidPoints`) | `validNumberRun` for both (`validRunAVX2`, `validRun512` under `useValid512`) | `validNumberRunNEON`, `validPointsRunNEON` |
 | presize | `countKernel` (AVX2 step under `useCountAVX2`, also needs POPCNT; otherwise SSE2) | `countKernel` |
 
 Other arches turn every kernel off (`count_other.go` keeps `bytes.IndexByte` +
@@ -29,8 +29,9 @@ one flag switches every walk.
 - **Body selection lives in the assembly** wherever the Go wrapper must stay one
   inlinable call: the asm reads the flag and branches, or tail-jumps to another TEXT
   symbol (`indexStructuralAVX2`, `skipBlocks`, `parseFloatRunAVX2`,
-  `validNumberRun`, `countKernel`; a two-call Go dispatch costs 164). Entries called
-  once per ring (`parseFloatPoints`, `validPointsRun`) select in Go. A body reached
+  `countKernel`; a two-call Go dispatch costs 164). Entries called once per ring or
+  array (`parseFloatPoints`, `validNumberRun`) select in Go, as must a body with a stack
+  frame, which a tail jump would not pop. A body reached
   only by tail jump still needs a Go declaration for asmdecl.
 - **Handoff** (`decodeFloat64Slice`, `decodeIntegerSlice`,
   `DecodeFloat64Points`): `hold` gives the element a call stopped at to the scalar
@@ -41,8 +42,9 @@ one flag switches every walk.
   `parseFloatRunV` when the kernel fills and closes the array, skipping `clear(out)`.
   `intRunMinSlots` (minimum spare capacity before a call) is 4 on arm64 and 1 on
   amd64.
-- **Integer kernel** (1–8 unsigned digits an element): windows step a fixed 48 bytes,
-  so the next address never waits on the walk; a length-indexed `PSHUFB` (`irCtrl`)
+- **Integer kernel** (1–8 unsigned digits an element): each window
+  starts after the last comma of the one before (arm64 steps a fixed 48 bytes, so that
+  the next address never waits on the walk); a length-indexed `PSHUFB` (`irCtrl`)
   right-aligns each number. Traps: `SHRX` sets no flags; a comma after an array's `]`
   belongs to the enclosing container (`closedBefore`); on arm64, classify block k+1
   while walking block k (otherwise each block exposes a ~25-cycle chain), zero
@@ -54,12 +56,12 @@ one flag switches every walk.
   gather, the folds, and one divide by an exact ±10^L2 (Clinger; the signed divisor
   keeps `-0`); 16–19 digits take `LONGFOLD`, then Clinger below 2^53 or Eisel-Lemire
   in assembly.
-  - The AVX2 body (`LONGGATHER2`: one `VPSHUFB` over the 16 bytes at each end of an
-    80-byte window, no cross-lane permute) and the NEON body (`LONGCONV`;
-    `TBL`/`MUL`/`UDOT`/`MUL`/`UADDLP`/`UCVTF`/`FDIV`, at most four V0 ops a number)
-    include `eiselLemire64`'s low-word refinement and decline only where it
-    declines. The VBMI body (`VPERMI2B`, 96-byte window) declines every case that
-    needs refinement.
+  - The amd64 bodies differ in gathering a long number: `LONGGATHER` is one `VPSHUFB`
+    over the 16 bytes at each end, in an 80-byte window; `LONGGATHER512` is one
+    `VPERMI2B`, in a 96-byte window. They share `LONGFOLD` and `LONGTAIL`. NEON has
+    `LONGCONV` (`TBL`/`MUL`/`UDOT`/`MUL`/`UADDLP`/`UCVTF`/`FDIV`, at most four V0 ops a
+    number). All include `eiselLemire64`'s low-word refinement and decline only where it
+    declines.
   - Size a decline by its consequence, not just its frequency: a refusal at a ring's
     first point sends the whole ring to the scalar path (`TestFloatRunRefines`). The Eisel-Lemire shortcuts hold only for this
     domain — no range tests, and rounding carries into the exponent
@@ -79,17 +81,22 @@ one flag switches every walk.
   spare capacity. Each point is validated before conversion (`[`, the window's first
   `]`, n−1 commas); a point counts only once its separator is found (searching
   across whitespace windows); a hand-back restores the saved count, or the point
-  decodes twice. AVX2 puts the point's `]` into the comma mask (`BTSQ`), so every
+  decodes twice. amd64 puts the point's `]` into the comma mask (`BTSQ`), so every
   delimiter is the mask's lowest bit; NEON classifies each successor's window early.
   Tests: `TestFloat64PointsMatchesPerPoint`, conformance `TestFloat64PointsMatchStdlib`.
 - **`Valid` walks** are dispatched at `SkipValueStrict`'s `[` by the first element's
-  first byte (rings only below `MaxDepth`). They take only `-?digits(.digits)?` within
-  one window and hand everything else back (backing up over a `-`), so acceptance is
-  unchanged (`TestValidNumberRunMatchesScalar`). Include `ValidShapes/deep` when
+  first byte, below `MaxDepth` only, as they enter points. They take only
+  `-?digits(.digits)?` and hand everything else back, so acceptance is unchanged
+  (`TestValidNumberRunMatchesScalar`). The arm64 walks go number by number. The amd64
+  body checks the grammar on whole 64-byte blocks of class masks, carrying a few bits
+  from block to block; an array that ends in the first block (AVX2: its first half) takes the
+  carry-free `VRSHORT` instead; a rule it misses accepts bad JSON and one too many only hands
+  back early, so `TestValidNumberRunResumes` and the `Takes` tests pin where it stops. Include `ValidShapes/deep` when
   measuring changes to the ring probe, which reads the byte after every nested `[`.
 - **`countKernel`**: one pass finds `]` and counts separators before it, applying
   the clamp and the `<= 0x20` blank-span rule, so `CountArrayScalars` inlines (cost
-  72). amd64 steps 32 bytes with `BZHI` and broadcasts `c` from the frame
+  72). amd64 steps 32 bytes with `BZHI`, or 64 with a `VPSADBW` sum past the first
+  128, whose setup short arrays would not repay, and broadcasts `c` from the frame
   (`VPBROADCASTB c+32(FP)` — a GP→X `MOVQ` there is legacy SSE; see [Conventions](workflow.md#conventions)).
   arm64 accumulates per-lane byte counters flushed with `UADDLV` every 63 steps and
   builds exact masks only in the block holding the `]`.
@@ -98,8 +105,9 @@ one flag switches every walk.
 
 - **Scanners by arch.**
   - amd64: `indexCloseOrEscape` is two compares a block. `indexStructural` has a
-    compare-classified AVX2 body (`c|0x20` against `{`/`}`, plus `"`; 64 bytes a
-    step, finishing on the buffer's last 32 bytes, shifted) and a VBMI body
+    table-classified AVX2 body (two `VPSHUFB`s on the low nibble give the bit to set
+    and the byte to expect, which is exact where one lookup is not: some byte always
+    pairs with `"`; 64 bytes a step, finishing on the buffer's last 32 bytes, shifted) and a VBMI body
     (`useStructural512`: one `VPERMB` through `structPerm` and one `VPCMPEQB` per 64
     bytes, aligned loads with a masked tail, only Z16–Z31 so no `VZEROUPPER`). It is
     costed in ops per byte (Zen 4 is dispatch-bound here).
@@ -168,8 +176,11 @@ one flag switches every walk.
     movemask is a weight-and-fold `ADDP` cascade (`CLASS2` shares one final `ADDP`
     between two classes), and it has no PMULL prefix XOR — the GP→SIMD→GP round trip
     costs more than six shifted-register `EOR`s.
-  - The assembly loops are mask-bound (on Zen 4 the four class masks share one
-    once-a-cycle resource, ~8 cycles a block; on N2 they are vector-issue-bound). The
+  - The assembly loops are mask-bound, so AVX2 moves the quotes, opens and closes as two
+    bit planes and the backslashes only when there are any (`BLOCKMASKS`); on N2 they are
+    vector-issue-bound. Where depth 0 is in reach, `BLOCKTAIL` visits the closes only,
+    counting the opens before each. Its branches for a block with no quote or no close
+    pay on long strings. The
     Go loop (`prefixXor64`, other arches) is latency-bound on the escaped → in-string
     carry. Every variant skips `findEscaped64` when a block has no backslash and no
     carry, skips the prefix XOR when it has no unescaped quote, and updates depth by

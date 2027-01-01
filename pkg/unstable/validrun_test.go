@@ -117,12 +117,28 @@ func TestValidNumberRunMatchesScalar(t *testing.T) {
 			}
 		}
 	}
+	// Near-valid soup: a mostly valid mix of numbers and points, then a few random bytes.
+	const alphabet = "0123-.,[] "
+	for it := 0; it < 60000; it++ {
+		doc := []byte("[")
+		for size := 1 + rng.Intn(150); len(doc) < size; {
+			doc = append(doc, []string{"1,", "-2.5,", "[3],", "[4, 5.5],", "6 ,", "0.25,", "          ,7,"}[rng.Intn(7)]...)
+		}
+		doc = append(doc, "8]]"...)
+		for k := rng.Intn(4); k > 0; k-- {
+			doc[1+rng.Intn(len(doc)-1)] = alphabet[rng.Intn(len(alphabet))]
+		}
+		check(string(doc) + strings.Repeat(" ", 64))
+	}
 	for _, shape := range []string{"canada", "geometry", "citylots"} {
 		check(string(pointRing(shape, 300)))
 	}
 	deep := strings.Repeat("[", MaxDepth-1) + "[[1,2],[3,4]]" + strings.Repeat("]", MaxDepth-1)
 	check(deep + strings.Repeat(" ", 64))
 	check(strings.Repeat("[", MaxDepth-2) + "[[1,2],[3,4]]" + strings.Repeat("]", MaxDepth-2) + strings.Repeat(" ", 64))
+
+	check(strings.Repeat("[", MaxDepth) + "1,[2]" + strings.Repeat("]", MaxDepth) + strings.Repeat(" ", 64))
+	check(strings.Repeat("[", MaxDepth-1) + "1,[2],3" + strings.Repeat("]", MaxDepth-1) + strings.Repeat(" ", 64))
 
 	// Every element shape, alone and after a long decimal run, at every offset in a window.
 	for _, num := range validNumbers {
@@ -174,6 +190,25 @@ func TestValidNumberRunTakesArrays(t *testing.T) {
 			p, closed := validNumberRun(data, i)
 			if closed != 1 || p != len(arr)-1 {
 				t.Fatalf("%s %q: p=%d closed=%d, want the ']' at %d", body.name, arr, p, closed, len(arr)-1)
+			}
+		}
+	}
+}
+
+// TestValidNumberRunResumes pins that the walk hands back at the element it cannot take, not
+// at the array's start.
+func TestValidNumberRunResumes(t *testing.T) {
+	if len(validRunBodies()) == 0 {
+		t.Skip("no numeric-array validation kernel on this machine")
+	}
+	defer restoreKernels()
+	for _, body := range validRunBodies() {
+		body.use()
+		for n := 1; n < 60; n++ {
+			arr := "[" + strings.Repeat("1.5,", n)
+			data := []byte(arr + "1e5,2]" + strings.Repeat(" ", 64))
+			if p, closed := validNumberRun(data, 1); closed != 0 || p != len(arr) {
+				t.Fatalf("%s: after %d numbers: p=%d closed=%d, want %d", body.name, n, p, closed, len(arr))
 			}
 		}
 	}
