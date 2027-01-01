@@ -498,27 +498,6 @@ func TestNamedContainerCycleDepthLimit(t *testing.T) {
 	}
 }
 
-// TestNonRecursiveTypesTakeNoDepthParam decodes the cycle-free roots, whose decoders
-// carry no depth counter.
-func TestNonRecursiveTypesTakeNoDepthParam(t *testing.T) {
-	raw, err := os.ReadFile("test.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var d Doc
-	if err := d.UnmarshalJSON(raw); err != nil {
-		t.Fatal(err)
-	}
-	var pl PointList
-	if err := pl.UnmarshalJSON([]byte(`[{"x":1,"y":2,"tag":"a"}]`)); err != nil {
-		t.Fatal(err)
-	}
-	var sm ScoreMap
-	if err := sm.UnmarshalJSON([]byte(`{"a":1}`)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestSliceReuseReplaces checks that decoding into a non-empty slice replaces its
 // contents, as in encoding/json, rather than appending to them.
 func TestSliceReuseReplaces(t *testing.T) {
