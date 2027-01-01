@@ -53,15 +53,11 @@ GLOBL stBit5<>(SB), RODATA|NOPTR, $32
 
 DATA stOpen<>+0(SB)/8, $0x7b7b7b7b7b7b7b7b
 DATA stOpen<>+8(SB)/8, $0x7b7b7b7b7b7b7b7b
-DATA stOpen<>+16(SB)/8, $0x7b7b7b7b7b7b7b7b
-DATA stOpen<>+24(SB)/8, $0x7b7b7b7b7b7b7b7b
-GLOBL stOpen<>(SB), RODATA|NOPTR, $32
+GLOBL stOpen<>(SB), RODATA|NOPTR, $16
 
 DATA stClose<>+0(SB)/8, $0x7d7d7d7d7d7d7d7d
 DATA stClose<>+8(SB)/8, $0x7d7d7d7d7d7d7d7d
-DATA stClose<>+16(SB)/8, $0x7d7d7d7d7d7d7d7d
-DATA stClose<>+24(SB)/8, $0x7d7d7d7d7d7d7d7d
-GLOBL stClose<>(SB), RODATA|NOPTR, $32
+GLOBL stClose<>(SB), RODATA|NOPTR, $16
 
 // The VBMI body's classification table. VPERMB indexes it with the low six bits of each
 // input byte, which are distinct for the five structural bytes. Entry k holds the
@@ -302,6 +298,25 @@ st_sse_found:
 	MOVQ AX, ret+32(FP)
 	RET
 
+// A byte is structural when c | stFold is stByte, both looked up by its low nibble: stFold
+// sets bit 5 where a brace and a bracket share the nibble. stByte's first entry is a value no
+// byte below 0x80 has, as zero would match a NUL.
+DATA stFold<>+0(SB)/8, $0x0000000000000000
+DATA stFold<>+8(SB)/8, $0x0000200020000000
+GLOBL stFold<>(SB), RODATA|NOPTR, $16
+
+DATA stByte<>+0(SB)/8, $0x00000000002200ff
+DATA stByte<>+8(SB)/8, $0x00007d007b000000
+GLOBL stByte<>(SB), RODATA|NOPTR, $16
+
+// STRUCT32 sets each byte of out whose byte at mem is structural. Clobbers Y1, Y2.
+#define STRUCT32(mem, out) \
+	VMOVDQU  mem, Y1       \
+	VPSHUFB  Y1, Y10, Y2   \
+	VPOR     Y1, Y2, Y2    \
+	VPSHUFB  Y1, Y11, Y1   \
+	VPCMPEQB Y1, Y2, out
+
 // func indexStructuralAVX2(b []byte, i int) int
 //
 // Returns the index of the first '{', '}', '[', ']' or '"' byte in b at or after i, or
@@ -330,28 +345,14 @@ TEXT ·indexStructuralAVX2(SB), NOSPLIT, $0-40
 	// state is touched.
 	CMPQ CX, $32
 	JLT  st_bytes
-	VMOVDQU stBit5<>(SB), Y10
-	VMOVDQU stOpen<>(SB), Y11
-	VMOVDQU stClose<>(SB), Y12
-	VMOVDQU quoteMask<>(SB), Y13
+	VBROADCASTI128 stFold<>(SB), Y10
+	VBROADCASTI128 stByte<>(SB), Y11
 	LEAQ -64(R9), R8                // last start of a full 64-byte step
 	CMPQ SI, R8
 	JHI  st_avx_32
 st_avx_loop:
-	VMOVDQU  (SI), Y0
-	VMOVDQU  32(SI), Y3
-	VPOR     Y10, Y0, Y1            // t = c | 0x20
-	VPCMPEQB Y13, Y0, Y0            // c == '"'
-	VPCMPEQB Y11, Y1, Y2            // t == '{'  ('{' or '[')
-	VPCMPEQB Y12, Y1, Y1            // t == '}'  ('}' or ']')
-	VPOR     Y2, Y0, Y0
-	VPOR     Y1, Y0, Y0
-	VPOR     Y10, Y3, Y4
-	VPCMPEQB Y13, Y3, Y3
-	VPCMPEQB Y11, Y4, Y5
-	VPCMPEQB Y12, Y4, Y4
-	VPOR     Y5, Y3, Y3
-	VPOR     Y4, Y3, Y3
+	STRUCT32((SI), Y0)
+	STRUCT32(32(SI), Y3)
 	VPOR     Y3, Y0, Y5
 	VPMOVMSKB Y5, AX
 	TESTL    AX, AX
@@ -365,13 +366,7 @@ st_avx_32:
 	LEAQ -32(R9), R8                // last start of a full 32-byte block
 	CMPQ SI, R8
 	JHI  st_avx_tail
-	VMOVDQU  (SI), Y0
-	VPOR     Y10, Y0, Y1
-	VPCMPEQB Y13, Y0, Y0
-	VPCMPEQB Y11, Y1, Y2
-	VPCMPEQB Y12, Y1, Y1
-	VPOR     Y2, Y0, Y0
-	VPOR     Y1, Y0, Y0
+	STRUCT32((SI), Y0)
 	VPMOVMSKB Y0, AX
 	TESTL    AX, AX
 	JNZ      st_avx_found
@@ -382,13 +377,7 @@ st_avx_tail:
 	// guarantees, and shift the lanes before SI out of the mask.
 	CMPQ SI, R9
 	JEQ  st_avx_notfound
-	VMOVDQU  -32(R9), Y0
-	VPOR     Y10, Y0, Y1
-	VPCMPEQB Y13, Y0, Y0
-	VPCMPEQB Y11, Y1, Y2
-	VPCMPEQB Y12, Y1, Y1
-	VPOR     Y2, Y0, Y0
-	VPOR     Y1, Y0, Y0
+	STRUCT32(-32(R9), Y0)
 	VPMOVMSKB Y0, AX
 	VZEROUPPER
 	MOVQ     SI, BX

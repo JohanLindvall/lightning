@@ -116,16 +116,14 @@ GLOBL irCtrl<>(SB), RODATA|NOPTR, $144
 // element, its leading whitespace possibly skipped, or just past the last consumed comma:
 // always a state the scalar loop resumes from.
 //
-// The 64-byte windows step a fixed 48 bytes, so the next window's address does not wait
-// on the walk. Elements are consumed while their comma is in the window. With none left,
-// the window steps if the cursor is in its last 16 bytes; otherwise the array's last
-// element is finished in place, or the window restarts at the element.
+// Elements are consumed while their comma is in the 64-byte window, and the next window
+// starts after the last of them. A cursor left in the first 48 bytes is at the array's last
+// element, finished in place, or at one that runs past the window.
 //
 // Registers: R14 data base, DI the last window start with 72 bytes, SI the window, CX the
 // cursor b (then s) in it, R8/R9 out base/len, R10 values written, R11/R12/R13 the window
 // masks, R15 irCtrl, BX the comma, DX e, AX temporaries. Y4-Y7 and X8-X10 hold the
 // constants.
-// temporaries. Y4-Y7 and X8-X10 hold the constants.
 TEXT ·parseIntRunAVX2(SB), NOSPLIT, $0-80
 	MOVQ    data_base+0(FP), R14
 	MOVQ    data_len+8(FP), DI
@@ -153,9 +151,7 @@ window:
 	VMOVDQU (SI), Y0
 	VMOVDQU 32(SI), Y1
 	CLASSIFY
-	MOVQ    $-1, AX
-	SHLXQ   CX, AX, AX
-	ANDQ    AX, R12                 // the commas at or after b
+	TESTQ   R12, R12
 	JZ      noComma
 
 elem:
@@ -180,11 +176,10 @@ fold:
 	JNZ     elem
 
 noComma:
-	// No comma left in the window. In its last 16 bytes the cursor's element is wholly in
-	// the next window. Otherwise it is the array's last element, or it runs past the
-	// window.
+	// No comma left in the window. Past lane 48 the next window starts at the cursor.
+	// Otherwise this is the array's last element, or it runs past the window.
 	CMPQ    CX, $48
-	JAE     step
+	JAE     advance
 	BTQ     CX, R13
 	JC      lastDigits
 	SHRXQ   CX, R13, AX
@@ -253,13 +248,9 @@ restart:
 	// that would not move, so stop.
 	TESTQ   CX, CX
 	JZ      stop
+advance:
 	ADDQ    CX, SI
 	XORL    CX, CX
-	JMP     window
-
-step:
-	ADDQ    $48, SI
-	SUBQ    $48, CX
 	JMP     window
 
 stop:

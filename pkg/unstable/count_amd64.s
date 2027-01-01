@@ -14,11 +14,12 @@ GLOBL cbcClose<>(SB), RODATA|NOPTR, $32
 // no comma 1 if it holds a byte above 0x20 (SkipWS's whitespace rule) and 0 if it is
 // blank.
 //
-// AVX2 takes 32 bytes a step. The last < 32 bytes are the buffer's last 32, the lanes
+// AVX2 takes 32 bytes a step, and 64 after the first 128. The last < 32 bytes are the buffer's last 32, the lanes
 // before the cursor shifted out of both masks. A buffer under 32 bytes, or a host without
 // AVX2, takes 16-byte SSE2 blocks and then bytes.
 //
-// Registers: DX start pointer, R8 cursor, R9 end, R10 count, R11 c, R12 hint.
+// Registers: DX start pointer, R8 cursor, R9 end, R10 count, R11 c, R12 hint,
+// BX the last start of a block, SI of a block before the pairs.
 TEXT ·countKernel(SB), NOSPLIT, $0-56
 	MOVQ    data_base+0(FP), SI
 	MOVQ    data_len+8(FP), CX
@@ -43,6 +44,9 @@ TEXT ·countKernel(SB), NOSPLIT, $0-56
 	LEAQ    -32(R9), BX             // the last start of a full block
 	CMPQ    R8, BX
 	JHI     cbc_tail
+	LEAQ    96(DX), SI              // short arrays do not repay the pairs' setup
+	CMPQ    SI, BX
+	CMOVQHI BX, SI
 cbc_loop:
 	VMOVDQU  (R8), Y2
 	VPCMPEQB Y0, Y2, Y3
@@ -54,6 +58,41 @@ cbc_loop:
 	POPCNTL  CX, CX
 	ADDQ     CX, R10
 	ADDQ     $32, R8
+	CMPQ     R8, SI
+	JLS      cbc_loop
+	MOVQ     BX, SI
+	LEAQ     -32(BX), AX            // the last start of two blocks
+	CMPQ     R8, AX
+	JHI      cbc_single
+	// Two blocks a step until one holds the ']', the count summed in Y6.
+	VPXOR    Y6, Y6, Y6
+	VPXOR    Y7, Y7, Y7
+cbc_loop64:
+	VMOVDQU  (R8), Y2
+	VMOVDQU  32(R8), Y3
+	VPCMPEQB Y0, Y2, Y4
+	VPCMPEQB Y0, Y3, Y5
+	VPOR     Y4, Y5, Y5
+	VPMOVMSKB Y5, CX
+	TESTL    CX, CX
+	JNZ      cbc_sum
+	VPCMPEQB Y1, Y2, Y2
+	VPCMPEQB Y1, Y3, Y3
+	VPADDB   Y2, Y3, Y3             // -1 per c
+	VPSUBB   Y3, Y7, Y3
+	VPSADBW  Y7, Y3, Y3
+	VPADDQ   Y3, Y6, Y6
+	ADDQ     $64, R8
+	CMPQ     R8, AX
+	JLS      cbc_loop64
+cbc_sum:
+	VEXTRACTI128 $1, Y6, X2
+	VPADDQ   X2, X6, X2
+	VPSRLDQ  $8, X2, X3
+	VPADDQ   X3, X2, X2
+	VMOVQ    X2, AX
+	ADDQ     AX, R10
+cbc_single:
 	CMPQ     R8, BX
 	JLS      cbc_loop
 cbc_tail:

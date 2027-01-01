@@ -12,13 +12,10 @@ import (
 	"testing"
 )
 
-// kernelBody is one selectable body of a number kernel. refines says that the decimal-array
-// kernel's Eisel-Lemire refines the product with the power's low word, as eiselLemire64
-// does; a body without it declines those numbers.
+// kernelBody is one selectable body of a number kernel.
 type kernelBody struct {
-	name    string
-	refines bool
-	use     func()
+	name string
+	use  func()
 }
 
 // The host's dispatch flags: a test must never turn on a kernel the CPU lacks.
@@ -66,7 +63,7 @@ func checkFloatRun(t *testing.T, data []byte, i int) {
 // resuming after each element it hands back, and returns how many it converted. A
 // differential cannot see a kernel that stops early, so every element handed back must be
 // one the body declines by design (kernelDeclines).
-func walkFloatRun(t *testing.T, name string, data []byte, i int, want []float64, refines bool) int {
+func walkFloatRun(t *testing.T, name string, data []byte, i int, want []float64) int {
 	t.Helper()
 	out := make([]float64, len(want)+1)
 	k, took := 0, 0
@@ -92,7 +89,7 @@ func walkFloatRun(t *testing.T, name string, data []byte, i int, want []float64,
 		if j == len(data) {
 			t.Fatalf("%s: handed back %d, past the array", name, p)
 		}
-		if elem := strings.TrimSpace(string(data[p:j])); !kernelDeclines(elem, refines) {
+		if elem := strings.TrimSpace(string(data[p:j])); !kernelDeclines(elem) {
 			t.Fatalf("%s: the kernel handed back %q (element %d), which it converts", name, elem, k)
 		}
 		k++ // the scalar loop's
@@ -219,7 +216,7 @@ func TestFloatRunShapes(t *testing.T) {
 						data := []byte(strings.Repeat(" ", lane) + num + "," + pad)
 						out := make([]float64, 2)
 						n, p, closed := parseFloatRun(data, 0, out)
-						if n == 0 && p == lane && kernelDeclines(num, body.refines) {
+						if n == 0 && p == lane && kernelDeclines(num) {
 							continue // declined by design: the scalar loop's
 						}
 						if n != 1 || math.Float64bits(out[0]) != math.Float64bits(want) || closed != 0 || p <= lane+len(num) {
@@ -290,7 +287,7 @@ func TestFloatRunWindows(t *testing.T) {
 				for _, body := range floatRunBodies() {
 					body.use()
 					name := fmt.Sprintf("%s: sep %q shape %v lead %d", body.name, sep, sh, lead)
-					if took := walkFloatRun(t, name, data, lead+1, want, body.refines); sh.l1+sh.l2 <= 15 && took != count {
+					if took := walkFloatRun(t, name, data, lead+1, want); sh.l1+sh.l2 <= 15 && took != count {
 						t.Fatalf("%s: the kernel took %d of %d short numbers", name, took, count)
 					}
 				}
@@ -308,11 +305,11 @@ func TestFloatRunRandomValues(t *testing.T) {
 	defer restoreKernels()
 	for _, body := range floatRunBodies() {
 		body.use()
-		t.Run(body.name, func(t *testing.T) { testFloatRunRandomValues(t, body.refines) })
+		t.Run(body.name, testFloatRunRandomValues)
 	}
 }
 
-func testFloatRunRandomValues(t *testing.T, refines bool) {
+func testFloatRunRandomValues(t *testing.T) {
 	rng := rand.New(rand.NewSource(99))
 	const per = 500
 	iters := 4000
@@ -347,7 +344,7 @@ func testFloatRunRandomValues(t *testing.T, refines bool) {
 			b.WriteString(num.String())
 		}
 		b.WriteString("]" + strings.Repeat(" ", 96))
-		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), []byte(b.String()), 1, want, refines)
+		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), []byte(b.String()), 1, want)
 	}
 	// Declines are the halfway values and, for a body that does not refine, the products
 	// eiselLemire64 refines.
@@ -415,11 +412,11 @@ func TestFloatRunEiselLemire(t *testing.T) {
 	defer restoreKernels()
 	for _, body := range floatRunBodies() {
 		body.use()
-		t.Run(body.name, func(t *testing.T) { testFloatRunEiselLemire(t, body.refines) })
+		t.Run(body.name, testFloatRunEiselLemire)
 	}
 }
 
-func testFloatRunEiselLemire(t *testing.T, refines bool) {
+func testFloatRunEiselLemire(t *testing.T) {
 	rng := rand.New(rand.NewSource(1234))
 	const per = 400
 	iters := 3000
@@ -479,7 +476,7 @@ func testFloatRunEiselLemire(t *testing.T, refines bool) {
 				t.Fatalf("iteration %d element %d: %v (%#x), want %v (%#x)", it, k, s[k], math.Float64bits(s[k]), want[k], math.Float64bits(want[k]))
 			}
 		}
-		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), data, 1, want, refines)
+		took += walkFloatRun(t, fmt.Sprintf("iteration %d", it), data, 1, want)
 		total += per
 	}
 	// Declines are not uniform: a value exactly representable in binary is just undershot by
@@ -488,16 +485,12 @@ func testFloatRunEiselLemire(t *testing.T, refines bool) {
 	if took < total*98/100 {
 		t.Fatalf("the kernel converted %d of %d numbers; declines should be rare", took, total)
 	}
-	// A body that refines still declines the halfway cases among the long integers, so this
-	// rate does not tell the bodies apart; walkFloatRun does.
 }
 
-// kernelDeclines reports whether a kernel body's long conversion (LONGTAIL2, LONGCONV or the
-// arm64 kernel's) hands s back by design. It restates the assembly's conditions: every body
-// declines an exact halfway value; where eiselLemire64 would refine the product (low nine
-// bits all ones and xLo + man wrapping), a refining body declines only if it is still
-// ambiguous afterwards, and any other body declines outright.
-func kernelDeclines(s string, refines bool) bool {
+// kernelDeclines reports whether the kernels' long conversion hands s back by design. It
+// restates the assembly's conditions: an exact halfway value, or a product still ambiguous
+// after eiselLemire64's refinement.
+func kernelDeclines(s string) bool {
 	s = strings.TrimPrefix(s, "-")
 	ip, fp, _ := strings.Cut(s, ".")
 	man, err := strconv.ParseUint(ip+fp, 10, 64)
@@ -508,9 +501,6 @@ func kernelDeclines(s string, refines bool) bool {
 	pow := detailedPowersOfTen[-len(fp)-detailedPowersOfTenMinExp10]
 	xHi, xLo := bits.Mul64(man, pow[1])
 	if xHi&0x1FF == 0x1FF && xLo+man < man {
-		if !refines {
-			return true
-		}
 		yHi, yLo := bits.Mul64(man, pow[0])
 		mergedHi, mergedLo := xHi, xLo+yHi
 		if mergedLo < xLo {
@@ -538,21 +528,17 @@ func needsRefine(s string) bool {
 	return xHi&0x1FF == 0x1FF && xLo+man < man
 }
 
-// TestFloatRunRefines pins that a refining body converts the numbers needing the power's low
-// word itself, in the flat and the points walk. Declining them would still decode correctly,
-// so no differential would notice.
+// TestFloatRunRefines pins that every body converts the numbers needing the power's low word
+// itself, in the flat and the points walk. Declining them would still decode correctly, so
+// no differential would notice.
 func TestFloatRunRefines(t *testing.T) {
-	defer restoreKernels()
-	ran := false
-	for _, body := range floatRunBodies() {
-		if body.refines {
-			body.use()
-			ran = true
-			t.Run(body.name, testFloatRunRefines)
-		}
+	if len(floatRunBodies()) == 0 {
+		t.Skip("no SIMD decimal-run kernel on this machine")
 	}
-	if !ran {
-		t.Skip("no body that refines on this machine")
+	defer restoreKernels()
+	for _, body := range floatRunBodies() {
+		body.use()
+		t.Run(body.name, testFloatRunRefines)
 	}
 }
 
@@ -567,7 +553,7 @@ func testFloatRunRefines(t *testing.T) {
 		if len(strings.Trim(strings.ReplaceAll(strings.TrimPrefix(num, "-"), ".", ""), "0")) > 19 {
 			continue
 		}
-		if needsRefine(num) && !kernelDeclines(num, true) {
+		if needsRefine(num) && !kernelDeclines(num) {
 			nums = append(nums, num)
 		}
 	}
@@ -682,11 +668,11 @@ func TestFloatRunRoundsIntoExponent(t *testing.T) {
 	defer restoreKernels()
 	for _, body := range floatRunBodies() {
 		body.use()
-		t.Run(body.name, func(t *testing.T) { testFloatRunRoundsIntoExponent(t, body.refines) })
+		t.Run(body.name, testFloatRunRoundsIntoExponent)
 	}
 }
 
-func testFloatRunRoundsIntoExponent(t *testing.T, refines bool) {
+func testFloatRunRoundsIntoExponent(t *testing.T) {
 	nums := []string{
 		"0.999999999999999999", "1.999999999999999999", "3.99999999999999999", "7.99999999999999999",
 		"18014398509481983", "36028797018963967", "9223372036854775807", "4611686018427387903",
@@ -702,7 +688,7 @@ func testFloatRunRoundsIntoExponent(t *testing.T, refines bool) {
 			if math.Float64bits(want)&(1<<52-1) != 0 {
 				t.Fatalf("%s: premise: %v is not a power of two", s, want)
 			}
-			if kernelDeclines(s, refines) {
+			if kernelDeclines(s) {
 				t.Fatalf("%s: the kernel declines it, so its carry goes untested", s)
 			}
 			out := make([]float64, 4)

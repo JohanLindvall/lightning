@@ -62,8 +62,8 @@ scanValue:
 		// The SIMD walks skip the plain decimals of an array of numbers, or whole points
 		// of an array of arrays of numbers, and hand back at anything else. The first
 		// element's first byte picks the walk, so each kind of array pays for its own
-		// test only.
-		if uint(i) < uint(n) {
+		// test only. A walk may enter arrays one level deeper.
+		if uint(i) < uint(n) && depth < MaxDepth {
 			if c := data[i]; c-'0' <= 9 || c == '-' {
 				if useValidRun {
 					if i, closed = validNumberRun(data, i); closed != 0 {
@@ -73,7 +73,7 @@ scanValue:
 					}
 					i = SkipWS(data, i)
 				}
-			} else if c == '[' && useValidPoints && depth < MaxDepth && uint(i+1) < uint(n) {
+			} else if c == '[' && useValidPoints && uint(i+1) < uint(n) {
 				if c = data[i+1]; c-'0' <= 9 || c == '-' || c <= ' ' {
 					if i, closed = validPointsRun(data, i); closed != 0 {
 						i++

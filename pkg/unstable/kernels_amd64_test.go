@@ -3,17 +3,17 @@ package unstable
 // The host's body selectors.
 var floatRunVBMIHost, valid512Host = useFloatRunVBMI, useValid512
 
-// floatRunBodies lists the decimal-array kernel's bodies this host can run: AVX2, which
-// refines Eisel-Lemire's product, and with AVX-512 VBMI the VBMI one, which does not.
+// floatRunBodies lists the decimal-array kernel's bodies this host can run: AVX2, and
+// with AVX-512 VBMI the VBMI one.
 func floatRunBodies() []kernelBody {
 	if !floatRunHost {
 		return nil
 	}
-	b := []kernelBody{{"avx2", true, func() {
+	b := []kernelBody{{"avx2", func() {
 		useFloatRun, useFloatRunLong, useFloatRunVBMI = true, true, false
 	}}}
 	if floatRunVBMIHost {
-		b = append(b, kernelBody{"vbmi", false, func() {
+		b = append(b, kernelBody{"vbmi", func() {
 			useFloatRun, useFloatRunLong, useFloatRunVBMI = true, true, true
 		}})
 	}
@@ -26,11 +26,11 @@ func validRunBodies() []kernelBody {
 	if !validRunHost {
 		return nil
 	}
-	b := []kernelBody{{"avx2", false, func() {
+	b := []kernelBody{{"avx2", func() {
 		useValidRun, useValidPoints, useValid512 = true, true, false
 	}}}
 	if valid512Host {
-		b = append(b, kernelBody{"avx512", false, func() {
+		b = append(b, kernelBody{"avx512", func() {
 			useValidRun, useValidPoints, useValid512 = true, true, true
 		}})
 	}
