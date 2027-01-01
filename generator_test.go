@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2000,6 +2001,53 @@ func TestGenerate(t *testing.T) {
 		})
 	}
 }
+
+// TestOnlyRecursiveDecodersTakeDepth checks that the nesting limit costs nothing where it
+// cannot apply: only the decoders of types on a reference cycle, or leading to one, carry
+// a depth parameter.
+func TestOnlyRecursiveDecodersTakeDepth(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFile(t, dir, "data.go", `package main
+
+type Leaf struct {
+	N int "json:\"n\""
+}
+
+type Flat struct {
+	Leaves []Leaf          "json:\"leaves\""
+	ByName map[string]Leaf "json:\"byName\""
+}
+
+type Node struct {
+	Leaf Leaf    "json:\"leaf\""
+	Kids []*Node "json:\"kids\""
+}
+
+type Holder struct {
+	Root Node "json:\"root\""
+	Flat Flat "json:\"flat\""
+}
+`)
+	var warn bytes.Buffer
+	if err := generateTo(filepath.Join(dir, "data.go"), &warn); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	got := map[string]bool{}
+	for _, m := range decoderRe.FindAllStringSubmatch(readFile(t, dir, "data_unmarshal.go"), -1) {
+		got[m[1]] = strings.Contains(m[2], "depth int")
+	}
+	want := map[string]bool{
+		"Leaf": false, "Leaves": false, "ByNameMap": false, "Flat": false,
+		"Node": true, "PtrNodeSlice": true, "Holder": true,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("decoders taking a depth = %v, want %v", got, want)
+	}
+}
+
+// decoderRe finds the generated decoders, named without their prefix, and their parameters.
+var decoderRe = regexp.MustCompile(`(?m)^func lightning\w*?decode(\w+)\((.*?)\) \(`)
 
 // unmarshalerRe finds the types given an UnmarshalJSON, which shows what entryTypes
 // decided.
